@@ -989,27 +989,30 @@ impl UiApp {
             });
         });
 
-        if let Some((is_err, text)) = &self.video_editor.message {
+        if let Some((is_err, text)) = self.video_editor.message.clone() {
+            let last_out = self.video_editor.last_output.clone().filter(|_| !busy);
+            let mut reopen: Option<String> = None;
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new(text).size(12.0).color(if *is_err {
+                ui.label(egui::RichText::new(text).size(12.0).color(if is_err {
                     theme::DANGER_HOVER
                 } else {
                     theme::OK
                 }));
-                if let Some(out) = self.video_editor.last_output.clone()
-                    && !busy
-                {
+                if let Some(out) = last_out {
                     if ui.button("Open").clicked() {
-                        self.video_editor.stop_audio(&mut self.session);
-                        self.video_editor
-                            .open(&out, None, &self.video_worker, ui.ctx());
+                        reopen = Some(out.clone());
                     }
                     if ui.button("Show in folder").clicked() {
                         screenit_platform::shell::reveal(Path::new(&out));
                     }
                 }
             });
+            if let Some(out) = reopen {
+                self.video_editor.stop_audio(&mut self.session);
+                self.video_editor
+                    .open(&out, None, &self.video_worker, ui.ctx());
+            }
         }
         (play_at, pause)
     }
