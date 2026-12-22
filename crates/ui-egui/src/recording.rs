@@ -381,6 +381,10 @@ impl UiApp {
                 .session
                 .dispatch("record.move", &json!({"x": x, "y": y}));
         }
+        self.handle_recording_action(ctx, action);
+    }
+
+    fn handle_recording_action(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::None => {}
             Action::Pause => {
@@ -406,25 +410,9 @@ impl UiApp {
                     ctx.request_repaint();
                 }
             }
-            Action::ToggleMic => {
-                if let Some(r) = &mut self.recording {
-                    r.opts.mic = !r.opts.mic;
-                    self.rec_opts.mic = r.opts.mic;
-                }
-                let mut s = self.session.settings.clone();
-                s.recording.microphone = self.rec_opts.mic;
-                let _ = self.session.replace_settings(s);
-                ctx.request_repaint();
-            }
-            Action::ToggleSystem => {
-                if let Some(r) = &mut self.recording {
-                    r.opts.system = !r.opts.system;
-                    self.rec_opts.system = r.opts.system;
-                }
-                let mut s = self.session.settings.clone();
-                s.recording.system_audio = self.rec_opts.system;
-                let _ = self.session.replace_settings(s);
-                ctx.request_repaint();
+            Action::ToggleMic | Action::ToggleSystem => {
+                let mic = matches!(action, Action::ToggleMic);
+                self.toggle_rec_audio(ctx, mic);
             }
             Action::Start => {
                 if let Some(r) = &mut self.recording {
@@ -435,6 +423,23 @@ impl UiApp {
             Action::Stop => self.end_recording(ctx, true),
             Action::Cancel => self.end_recording(ctx, false),
         }
+    }
+
+    fn toggle_rec_audio(&mut self, ctx: &egui::Context, mic: bool) {
+        if let Some(r) = &mut self.recording {
+            if mic {
+                r.opts.mic = !r.opts.mic;
+                self.rec_opts.mic = r.opts.mic;
+            } else {
+                r.opts.system = !r.opts.system;
+                self.rec_opts.system = r.opts.system;
+            }
+        }
+        let mut s = self.session.settings.clone();
+        s.recording.microphone = self.rec_opts.mic;
+        s.recording.system_audio = self.rec_opts.system;
+        let _ = self.session.replace_settings(s);
+        ctx.request_repaint();
     }
 }
 
