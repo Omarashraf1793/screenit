@@ -215,9 +215,7 @@ pub(crate) fn kept_to_source(kept_ms: u64, cuts: &[CutRange], duration_ms: u64) 
         }
         rem = rem.saturating_sub(len);
     }
-    segs.last()
-        .map(|s| s.end_ms.saturating_sub(1))
-        .unwrap_or(0)
+    segs.last().map(|s| s.end_ms.saturating_sub(1)).unwrap_or(0)
 }
 
 /// Map a source timestamp (`0..duration_ms`) onto the collapsed kept timeline.

@@ -708,10 +708,12 @@ fn apply_timeline_input(
         restore_cut: None,
     };
     let dur = kept_len.max(1) as f32;
+    let src_dur = ed.duration_ms;
+    let cuts_snap = ed.cuts.clone();
     let ms_for = |x: f32| {
         let f = ((x - track.min.x) / track.width().max(1.0)).clamp(0.0, 1.0);
         let k_ms = (f * dur).round() as u64;
-        kept_to_source(k_ms, &ed.cuts, ed.duration_ms)
+        kept_to_source(k_ms, &cuts_snap, src_dur)
     };
     let (pressed, down, released, press_origin, latest_pos) = ui_input_ptr(&resp.ctx);
     let hover_mode = hover.map(|hp| pick_drag_mode(hp, track, ed, kept_len));
@@ -1177,11 +1179,8 @@ impl UiApp {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if theme::icon_button(ui, Icon::Back, "Go to start", false, 28.0).clicked() {
-                self.video_editor.pos_ms = kept_to_source(
-                    0,
-                    &self.video_editor.cuts,
-                    self.video_editor.duration_ms,
-                );
+                self.video_editor.pos_ms =
+                    kept_to_source(0, &self.video_editor.cuts, self.video_editor.duration_ms);
                 self.video_editor.snap_handles_to_playhead();
                 self.video_editor.playing = false;
                 pause = true;
@@ -1379,11 +1378,7 @@ impl UiApp {
         }
         let total_s = self.video_editor.pos_ms / 1000;
         let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
-        let default_name = format!(
-            "{stamp}_frame_{:02}-{:02}.png",
-            total_s / 60,
-            total_s % 60
-        );
+        let default_name = format!("{stamp}_frame_{:02}-{:02}.png", total_s / 60, total_s % 60);
         let Some(out) = ask_save_path("Export video frame", &default_name, &[("PNG", "*.png")])
         else {
             return;
