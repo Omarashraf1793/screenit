@@ -404,11 +404,11 @@ fn draw_preview(painter: &egui::Painter, tool: Tool, color: Color32, width: f32,
         }
         _ => {
             let r = Rect::from_two_pos(a, b);
-            painter.rect_filled(r, 0.0, crate::theme::ACCENT.gamma_multiply(0.15));
+            painter.rect_filled(r, 0.0, crate::theme::SELECTED_BG.gamma_multiply(0.45));
             painter.rect_stroke(
                 r,
                 0.0,
-                Stroke::new(1.5, crate::theme::ACCENT2),
+                Stroke::new(1.5, crate::theme::SELECTED_BORDER),
                 egui::StrokeKind::Outside,
             );
         }

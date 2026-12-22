@@ -585,14 +585,32 @@ pub fn activate_main() {
 pub fn dark_title_bar() {
     let Some(h) = main_window() else { return };
     let on: i32 = 1;
-    // SAFETY: valid window handle owned by this process; `on` is a 4-byte BOOL that outlives the call.
+    // Windows 11 DWM colour attributes (COLORREF = 0x00BBGGRR); ignored safely on Windows 10.
+    // Border: #32363E, Caption: #22252A, Text: #ECEEF2.
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_CAPTION_COLOR: u32 = 35;
+    const DWMWA_TEXT_COLOR: u32 = 36;
+    let colors: [(u32, u32); 3] = [
+        (DWMWA_BORDER_COLOR, 0x003E_3632),
+        (DWMWA_CAPTION_COLOR, 0x002A_2522),
+        (DWMWA_TEXT_COLOR, 0x00F2_EEEC),
+    ];
+    // SAFETY: valid window handle owned by this process; stack values outlive each call.
     unsafe {
-        DwmSetWindowAttribute(
+        let _ = DwmSetWindowAttribute(
             h,
             DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
             &on as *const i32 as *const core::ffi::c_void,
             4,
         );
+        for (attr, color) in colors {
+            let _ = DwmSetWindowAttribute(
+                h,
+                attr,
+                &color as *const u32 as *const core::ffi::c_void,
+                4,
+            );
+        }
         SetWindowPos(
             h,
             std::ptr::null_mut(),

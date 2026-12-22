@@ -11,7 +11,7 @@ use screenit_i18n::{t, tf};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
-const ERR: egui::Color32 = egui::Color32::from_rgb(244, 114, 114);
+const ERR: egui::Color32 = egui::Color32::from_rgb(0xD4, 0x6B, 0x6B);
 
 pub(crate) struct TutorUi {
     pub goal: String,
@@ -727,7 +727,7 @@ fn tutor_bar(ui: &mut egui::Ui, s: &Value, running: bool) -> bool {
             ))
         };
         ui.add(bar.desired_width(160.0).desired_height(10.0));
-        if running && ui.button(t("tutor.abort")).clicked() {
+        if running && theme::danger_pill(ui, Icon::Stop, &t("tutor.abort"), true).clicked() {
             stop = true;
         }
     });

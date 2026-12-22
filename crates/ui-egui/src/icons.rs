@@ -48,6 +48,7 @@ pub enum Icon {
     Folder,
     Gear,
     Info,
+    Scissors,
 }
 
 pub fn paint(p: &Painter, icon: Icon, rect: Rect, c: Color32) {
@@ -382,6 +383,12 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, c: Color32) {
                 (0.52, 0.58),
                 (0.76, 0.58),
             ]);
+        }
+        Icon::Scissors => {
+            p.circle_stroke(at(0.24, 0.28), s * 0.14, st);
+            p.circle_stroke(at(0.24, 0.72), s * 0.14, st);
+            line(&[(0.35, 0.36), (0.9, 0.78)]);
+            line(&[(0.35, 0.64), (0.9, 0.22)]);
         }
     }
 }

@@ -129,7 +129,7 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
     let painter = ui.painter();
     let uv_all = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     painter.image(ov.tex.id(), full, uv_all, Color32::WHITE);
-    painter.rect_filled(full, 0.0, Color32::from_rgba_unmultiplied(8, 6, 20, 140));
+    painter.rect_filled(full, 0.0, Color32::from_rgba_unmultiplied(18, 20, 24, 150));
 
     if !ov.focused {
         ov.focused = true;
@@ -178,9 +178,9 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
         }
     };
     let accent = if ov.record {
-        crate::recording::REC_RED
+        crate::theme::DANGER
     } else {
-        crate::theme::ACCENT2
+        crate::theme::SELECTED_BORDER
     };
     if let Some(r) = hl {
         let sr = to_screen(r);
@@ -217,7 +217,7 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
             sr.min + egui::vec2(6.0, 6.0)
         };
         let pill = Rect::from_min_size(at, g.size() + egui::vec2(16.0, 8.0));
-        painter.rect_filled(pill, 6.0, Color32::from_rgba_unmultiplied(15, 17, 24, 230));
+        painter.rect_filled(pill, 6.0, Color32::from_rgba_unmultiplied(34, 37, 42, 235));
         painter.galley(pill.min + egui::vec2(8.0, 4.0), g, Color32::WHITE);
     }
     // Crosshair.
@@ -244,11 +244,11 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
             g.size() + egui::vec2(28.0, 14.0),
         );
         if !pill.expand(30.0).contains(pos) {
-            painter.rect_filled(pill, 10.0, Color32::from_rgba_unmultiplied(15, 17, 24, 225));
+            painter.rect_filled(pill, 6.0, Color32::from_rgba_unmultiplied(34, 37, 42, 235));
             painter.rect_stroke(
                 pill,
-                10.0,
-                Stroke::new(1.0, crate::theme::ACCENT.gamma_multiply(0.7)),
+                6.0,
+                Stroke::new(1.0, crate::theme::BORDER),
                 egui::StrokeKind::Inside,
             );
             painter.galley(pill.min + egui::vec2(14.0, 7.0), g, Color32::WHITE);
@@ -274,8 +274,8 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
         let r = Rect::from_min_size(at, egui::vec2(lens, lens));
         painter.rect_filled(
             r.expand(3.0),
-            10.0,
-            Color32::from_rgba_unmultiplied(15, 17, 24, 240),
+            8.0,
+            Color32::from_rgba_unmultiplied(34, 37, 42, 240),
         );
         painter.image(ov.lens.id(), r, uv, Color32::WHITE);
         let cell = lens / px;
@@ -287,7 +287,7 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
         );
         painter.rect_stroke(
             r.expand(3.0),
-            10.0,
+            8.0,
             Stroke::new(1.0, crate::theme::BORDER),
             egui::StrokeKind::Inside,
         );

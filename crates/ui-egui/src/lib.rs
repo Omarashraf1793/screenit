@@ -14,6 +14,8 @@ mod selection;
 mod settings_panel;
 mod theme;
 mod toast;
+mod trim_ffmpeg;
+mod trim_panel;
 mod tutor_panel;
 mod update_ui;
 
@@ -115,19 +117,23 @@ pub(crate) enum View {
     Compact,
     Editor,
     Library,
+    Trim,
     Tutorial,
     Settings,
     About,
 }
 
-const COMPACT_SIZE: [f32; 2] = [1090.0, 252.0];
+const COMPACT_SIZE: [f32; 2] = [760.0, 268.0];
 const EDITOR_SIZE: [f32; 2] = [1280.0, 820.0];
 const TUTORIAL_SIZE: [f32; 2] = [960.0, 760.0];
 
-/// Editor, library and the tutorial screen can be resized and maximized. The capture bar,
+/// Editor, library, trim and tutorial screens can be resized and maximized. The capture bar,
 /// settings and about stay a fixed size (Windows 11 draws a dimmed maximize square otherwise).
 fn view_can_grow(view: View) -> bool {
-    matches!(view, View::Editor | View::Library | View::Tutorial)
+    matches!(
+        view,
+        View::Editor | View::Library | View::Trim | View::Tutorial
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -210,6 +216,7 @@ pub struct UiApp {
     pub(crate) fit: bool,
     pub(crate) rec_opts: recording::RecOptions,
     pub(crate) polish: polish_panel::PolishUi,
+    pub(crate) trim: trim_panel::TrimUi,
     recording: Option<recording::RecUi>,
     /// A scrolling capture being taken, one step per frame.
     scroll: Option<scrolling::ScrollRun>,
@@ -297,6 +304,7 @@ impl UiApp {
             thumbs: HashMap::new(),
             video: None,
             polish: Default::default(),
+            trim: trim_panel::TrimUi::default(),
             saved_pos: None,
             home: None,
             icon_tries: 0,
@@ -385,6 +393,9 @@ impl UiApp {
     pub(crate) fn enter_view(&mut self, ctx: &egui::Context, view: View) {
         let was_grow = view_can_grow(self.view);
         let changed = self.view != view;
+        if changed && self.view == View::Trim {
+            self.trim.stop_audio(&mut self.session);
+        }
         self.view = view;
         if changed {
             self.size_for_new_view(view, was_grow);
@@ -406,7 +417,7 @@ impl UiApp {
                     screenit_platform::window::set_main_maximized(true);
                     self.max_goal = 90;
                 }
-                View::Editor => {
+                View::Editor | View::Trim => {
                     let [w, h] = EDITOR_SIZE;
                     let (w, h) = screenit_platform::window::fit_points(w, h);
                     let _ = screenit_platform::window::set_client_size(w, h);
@@ -460,7 +471,7 @@ impl UiApp {
             View::Settings => [960.0, 660.0],
             View::About => [720.0, 560.0],
             View::Tutorial => TUTORIAL_SIZE,
-            View::Editor | View::Library => EDITOR_SIZE,
+            View::Editor | View::Library | View::Trim => EDITOR_SIZE,
         };
         // The tutorial form is taller than many laptop screens at 150% scaling. Open it
         // already fitted, and leave a maximized window alone.
@@ -1122,6 +1133,17 @@ impl eframe::App for UiApp {
                     .frame(theme::panel_frame(theme::BG, 18))
                     .show(ui, |ui| self.library_view(ui));
             }
+            View::Trim => {
+                egui::Panel::top("topbar")
+                    .frame(bar(theme::SURFACE))
+                    .show(ui, |ui| self.top_bar(ui, &ctx));
+                egui::Panel::bottom("status")
+                    .frame(theme::panel_frame(theme::SURFACE, 4))
+                    .show(ui, |ui| self.status_bar(ui));
+                egui::CentralPanel::default()
+                    .frame(theme::panel_frame(theme::BG, 16))
+                    .show(ui, |ui| self.trim_view(ui, &ctx));
+            }
             View::Tutorial => {
                 egui::Panel::top("topbar")
                     .frame(bar(theme::SURFACE))
@@ -1304,6 +1326,7 @@ mod view_tests {
     fn the_tutorial_screen_can_be_maximized() {
         assert!(view_can_grow(View::Tutorial));
         assert!(view_can_grow(View::Editor) && view_can_grow(View::Library));
+        assert!(view_can_grow(View::Trim));
         assert!(!view_can_grow(View::Compact));
         assert!(!view_can_grow(View::Settings) && !view_can_grow(View::About));
     }

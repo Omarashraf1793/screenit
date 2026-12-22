@@ -16,25 +16,10 @@ fn data_dir() -> std::path::PathBuf {
         .join("screenIt")
 }
 
-/// A small camera-ish glyph so the tray entry is recognisable without shipping an asset.
+/// Reuse the shared app mark so the tray matches the taskbar and window icon.
 fn tray_icon_image() -> Option<Icon> {
     let n = 32u32;
-    let mut rgba = Vec::with_capacity((n * n * 4) as usize);
-    for y in 0..n {
-        for x in 0..n {
-            let (dx, dy) = (x as f32 - 15.5, y as f32 - 15.5);
-            let r = (dx * dx + dy * dy).sqrt();
-            let px = if r < 7.0 {
-                [255, 255, 255, 255]
-            } else if r < 14.0 {
-                [0, 120, 215, 255]
-            } else {
-                [0, 0, 0, 0]
-            };
-            rgba.extend_from_slice(&px);
-        }
-    }
-    Icon::from_rgba(rgba, n, n).ok()
+    Icon::from_rgba(screenit_platform::app_icon_rgba(n), n, n).ok()
 }
 
 fn main() {

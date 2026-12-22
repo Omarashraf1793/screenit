@@ -1,0 +1,72 @@
+name: Build Windows Release
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build screenIt (release)
+        run: cargo build --release -p screenit -p screenit-cli
+
+      - name: Download FFmpeg essentials (Windows x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          $zip = "$env:RUNNER_TEMP\ffmpeg-release-essentials.zip"
+          $out = "$env:RUNNER_TEMP\ffmpeg-extracted"
+          $url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
+          $ok = $false
+          for ($i = 1; $i -le 3; $i++) {
+            try {
+              Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+              $ok = $true
+              break
+            } catch {
+              Write-Warning "Attempt $i failed: $_"
+              Start-Sleep -Seconds 5
+            }
+          }
+          if (-not $ok) { throw "Failed to download FFmpeg essentials from $url" }
+          Expand-Archive -Path $zip -DestinationPath $out -Force
+
+      - name: Stage dist folder
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\release\screenit.exe dist\
+          Copy-Item target\release\screenit-cli.exe dist\
+          Get-ChildItem target\release -Filter *.dll -ErrorAction SilentlyContinue | Copy-Item -Destination dist\
+
+          # Ship the 28 interface language files next to the executable (including Arabic RTL).
+          New-Item -ItemType Directory -Force -Path dist\locales | Out-Null
+          Copy-Item crates\i18n\locales\*.toml dist\locales\
+
+          # Copy FFmpeg binaries and license (gyan.dev essentials build is GPL v3).
+          $ffRoot = Get-ChildItem "$env:RUNNER_TEMP\ffmpeg-extracted" -Directory | Select-Object -First 1
+          if (-not $ffRoot) { throw "Extracted FFmpeg folder not found" }
+          Copy-Item (Join-Path $ffRoot.FullName "bin\ffmpeg.exe") dist\
+          Copy-Item (Join-Path $ffRoot.FullName "bin\ffprobe.exe") dist\
+          $ffLic = Join-Path $ffRoot.FullName "LICENSE"
+          if (Test-Path $ffLic) { Copy-Item $ffLic dist\FFMPEG-LICENSE.txt }
+
+          foreach ($f in @("LICENSE-MIT", "LICENSE-APACHE", "ATTRIBUTION.md")) {
+            if (Test-Path $f) { Copy-Item $f dist\ }
+          }
+          Get-ChildItem dist -Recurse | Select-Object FullName, Length
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenit-custom-windows
+          path: dist/
+          if-no-files-found: error

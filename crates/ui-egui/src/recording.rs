@@ -23,7 +23,7 @@ const FRAME_TITLES: [&str; 4] = [
 ];
 /// Thickness of each side of the recording frame, in logical points.
 const FRAME_PT: f32 = 8.0;
-pub(crate) const REC_RED: Color32 = Color32::from_rgb(239, 68, 68);
+pub(crate) const REC_RED: Color32 = theme::DANGER;
 const COLLAPSED_W: f32 = 150.0;
 const COUNTDOWN: Duration = Duration::from_secs(3);
 const BAR_H: f32 = 64.0;
@@ -133,17 +133,14 @@ fn fmt_time(ms: u64) -> String {
 }
 
 impl UiApp {
-    /// Toggle chips for the recording options (capture bar).
-    pub(crate) fn record_options(&mut self, ui: &mut egui::Ui) {
+    /// Compact microphone & system audio toggles shown in the launcher footer.
+    pub(crate) fn audio_toggles(&mut self, ui: &mut egui::Ui) {
         let before = (self.rec_opts.mic, self.rec_opts.system);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let o = &mut self.rec_opts;
-            chip(ui, Icon::Mic, "Microphone", &mut o.mic);
-            chip(ui, Icon::Speaker, "System audio", &mut o.system);
-            chip(ui, Icon::Camera, "Webcam", &mut o.webcam);
-            chip(ui, Icon::Cursor, "Cursor effects", &mut o.cursor);
-            chip(ui, Icon::Video, "Auto-polish", &mut o.polish);
+            chip(ui, Icon::Mic, "Mic", &mut o.mic);
+            chip(ui, Icon::Speaker, "Audio", &mut o.system);
         });
         if before != (self.rec_opts.mic, self.rec_opts.system) {
             let mut s = self.session.settings.clone();
@@ -244,6 +241,10 @@ impl UiApp {
                         ""
                     };
                     self.saved_to(&format!("Recorded {}{audio} ·", fmt_time(ms)), &path);
+                    self.status = format!(
+                        "Recorded {}{audio} — click Trim / Cut Video to remove sections",
+                        fmt_time(ms)
+                    );
                     self.video = Some(VideoPlayer::new(path, ms));
                     self.thumbs.clear();
                     self.enter_view(ctx, View::Editor);
@@ -531,17 +532,21 @@ fn chip(ui: &mut egui::Ui, icon: Icon, label: &str, on: &mut bool) {
     let hovered = resp.hovered();
     let (fill, stroke, fg) = if *on {
         (
-            theme::ACCENT.gamma_multiply(0.22),
-            theme::ACCENT.gamma_multiply(0.9),
+            if hovered {
+                SURFACE3
+            } else {
+                theme::SELECTED_BG
+            },
+            theme::SELECTED_BORDER,
             TEXT,
         )
     } else {
         (if hovered { SURFACE3 } else { SURFACE2 }, BORDER, MUTED)
     };
-    p.rect_filled(rect, 14.0, fill);
+    p.rect_filled(rect, 6.0, fill);
     p.rect_stroke(
         rect,
-        14.0,
+        6.0,
         Stroke::new(1.0, stroke),
         egui::StrokeKind::Inside,
     );
@@ -549,7 +554,7 @@ fn chip(ui: &mut egui::Ui, icon: Icon, label: &str, on: &mut bool) {
         Pos2::new(rect.min.x + 14.0 + 8.0, rect.center().y),
         Vec2::splat(15.0),
     );
-    icons::paint(p, icon, ir, if *on { theme::ACCENT2 } else { fg });
+    icons::paint(p, icon, ir, if *on { TEXT } else { fg });
     if !*on {
         p.line_segment([ir.left_bottom(), ir.right_top()], Stroke::new(1.6, MUTED));
     }
@@ -587,7 +592,7 @@ fn toolbar(ui: &mut egui::Ui, r: &RecUi) -> Action {
     let cy = full.center().y;
     if r.opts.webcam {
         let cam = Rect::from_min_size(Pos2::new(x, cy - 27.0), Vec2::new(96.0, 54.0));
-        p.rect_filled(cam, 6.0, Color32::BLACK);
+        p.rect_filled(cam, 6.0, theme::CANVAS);
         if let Some(t) = &r.cam_tex {
             egui::Image::new((t.id(), cam.size()))
                 .corner_radius(6.0)
@@ -601,11 +606,11 @@ fn toolbar(ui: &mut egui::Ui, r: &RecUi) -> Action {
         let start = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::new(150.0, 36.0));
         let resp = ui.interact(start, ui.scope_id().with("rec-start"), egui::Sense::click());
         let fill = if resp.hovered() {
-            REC_RED
+            theme::DANGER_HOVER
         } else {
-            REC_RED.gamma_multiply(0.85)
+            theme::DANGER
         };
-        p.rect_filled(start, 8.0, fill);
+        p.rect_filled(start, 6.0, fill);
         p.text(
             start.center(),
             egui::Align2::CENTER_CENTER,
@@ -709,9 +714,9 @@ fn toolbar(ui: &mut egui::Ui, r: &RecUi) -> Action {
             icon,
             ir,
             if on {
-                theme::ACCENT2
+                TEXT
             } else {
-                MUTED.gamma_multiply(0.5)
+                theme::DISABLED_TEXT
             },
         );
         ui.interact(ir, ui.scope_id().with(("rec", tip)), Sense::hover())
@@ -749,15 +754,21 @@ fn button(ui: &mut egui::Ui, rect: Rect, icon: Icon, tip: &str, danger: bool) ->
     if danger {
         p.rect_filled(
             rect,
-            10.0,
+            6.0,
             if hovered {
-                REC_RED
+                theme::DANGER_HOVER
             } else {
-                REC_RED.gamma_multiply(0.85)
+                theme::DANGER
             },
         );
     } else {
-        p.rect_filled(rect, 10.0, if hovered { SURFACE3 } else { SURFACE2 });
+        p.rect_filled(rect, 6.0, if hovered { SURFACE3 } else { SURFACE2 });
+        p.rect_stroke(
+            rect,
+            6.0,
+            Stroke::new(1.0, if hovered { theme::SELECTED_BORDER } else { BORDER }),
+            egui::StrokeKind::Inside,
+        );
     }
     icons::paint(
         p,

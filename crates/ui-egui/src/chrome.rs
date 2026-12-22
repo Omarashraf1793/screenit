@@ -2,7 +2,7 @@
 //! properties panel and status bar.
 
 use crate::icons::Icon;
-use crate::theme::{self, ACCENT, ACCENT2, BORDER, MUTED, OK, SURFACE, SURFACE2, TEXT};
+use crate::theme::{self, ACCENT, BORDER, MUTED, OK, SELECTED_BORDER, SURFACE, TEXT};
 use crate::{Pending, Tool, UiApp, View, ask_save_path, default_output};
 
 fn file_name_of(path: &str) -> String {
@@ -24,7 +24,7 @@ The interface fonts come with egui: Ubuntu Light (Ubuntu Font Licence 1.0), Hack
 
 Libraries include eframe and egui, ureq, toml, unicode-bidi, ar-reshaper, windows and windows-sys, tray-icon, image, ab_glyph, zip, serde, clap and chrono, under permissive licenses (MIT, Apache-2.0, or similar). The full list is in Cargo.lock.
 
-Capture, recording, OCR and encoding use components that ship with Windows: GDI, DWM, Media Foundation, WASAPI and Windows.Media.Ocr. screenIt does not use ffmpeg.
+Capture, recording, OCR and encoding use components that ship with Windows: GDI, DWM, Media Foundation, WASAPI and Windows.Media.Ocr. Optional video trimming uses an external ffmpeg.exe helper (next to screenit.exe or in PATH).
 
 Snagit is a trademark of TechSmith Corporation. screenIt is an independent project and is not affiliated with or endorsed by TechSmith.
 ";
@@ -58,16 +58,6 @@ impl UiApp {
     pub(crate) fn nudge_zoom(&mut self, factor: f32) {
         self.zoom = (self.zoom * factor).clamp(0.02, 8.0);
         self.fit = false;
-    }
-
-    /// About, next to the product name so it stays on screen in the compact bar.
-    fn about_button(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if theme::pill(ui, Icon::Info, &t("bar.about"), false)
-            .on_hover_text(t("bar.about.tip"))
-            .clicked()
-        {
-            self.open_about(ctx);
-        }
     }
 
     /// Version, the GitHub repository, and the bundled credits.
@@ -106,7 +96,7 @@ impl UiApp {
             });
     }
 
-    /// Snagit-style launcher: one big gradient Capture button plus quick-action tiles.
+    /// Calm Windows 11-style launcher: 4 primary capture actions plus quiet secondary links.
     pub(crate) fn capture_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         crate::h_row(ui, |ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
@@ -117,98 +107,82 @@ impl UiApp {
                     .strong()
                     .color(TEXT),
             );
-            ui.label(
-                egui::RichText::new(t("bar.capture"))
-                    .size(13.0)
-                    .color(MUTED),
-            );
-            self.about_button(ui, ctx);
-            self.update_actions(ui, false);
+            ui.with_layout(crate::far_layout(), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if theme::icon_button(ui, Icon::Gear, &t("bar.settings"), false, 28.0).clicked() {
+                    self.open_settings(ctx);
+                }
+                if self.session.doc.is_some()
+                    && theme::icon_button(ui, Icon::Editor, &t("bar.editor"), false, 28.0).clicked()
+                {
+                    self.enter_view(ctx, View::Editor);
+                }
+                if theme::icon_button(ui, Icon::Library, &t("bar.library"), false, 28.0).clicked() {
+                    self.enter_view(ctx, View::Library);
+                }
+                self.update_actions(ui, false);
+            });
         });
-        ui.add_space(6.0);
+        ui.add_space(10.0);
         crate::h_row(ui, |ui| {
-            let size = Vec2::new(200.0, 104.0);
-            let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let cap_size = Vec2::new(226.0, 102.0);
+            let (rect, resp) = ui.allocate_exact_size(cap_size, egui::Sense::click());
             let hovered = resp.hovered();
             let p = ui.painter();
-            let (a, b) = if hovered {
-                (ACCENT.gamma_multiply(1.0), ACCENT2)
+            let bg = if hovered {
+                theme::ACCENT_HOVER
             } else {
-                (ACCENT, Color32::from_rgb(80, 150, 247))
+                ACCENT
             };
-            p.add(
-                egui::Shadow {
-                    offset: [0, 6],
-                    blur: 18,
-                    spread: 0,
-                    color: ACCENT.gamma_multiply(if hovered { 0.45 } else { 0.25 }),
-                }
-                .as_shape(rect, 14),
-            );
-            theme::gradient_rect(p, rect, 14.0, a, b);
+            p.rect_filled(rect, 8.0, bg);
             let rtl = screenit_i18n::is_rtl();
             let (icon_at, text_at, text_align, key_at) = if rtl {
                 (
-                    rect.right_center() + Vec2::new(-40.0, -8.0),
-                    rect.right_center() + Vec2::new(-74.0, 0.0),
+                    rect.right_center() + Vec2::new(-38.0, -6.0),
+                    rect.right_center() + Vec2::new(-68.0, 0.0),
                     egui::Align2::RIGHT_CENTER,
-                    rect.left_bottom() + Vec2::new(30.0, -16.0),
+                    rect.left_bottom() + Vec2::new(28.0, -16.0),
                 )
             } else {
                 (
-                    rect.left_center() + Vec2::new(40.0, -8.0),
-                    rect.left_center() + Vec2::new(74.0, 0.0),
+                    rect.left_center() + Vec2::new(38.0, -6.0),
+                    rect.left_center() + Vec2::new(68.0, 0.0),
                     egui::Align2::LEFT_CENTER,
-                    rect.right_bottom() + Vec2::new(-30.0, -16.0),
+                    rect.right_bottom() + Vec2::new(-28.0, -16.0),
                 )
             };
             crate::icons::paint(
                 p,
                 Icon::Capture,
-                Rect::from_center_size(icon_at, Vec2::splat(34.0)),
+                Rect::from_center_size(icon_at, Vec2::splat(28.0)),
                 Color32::WHITE,
             );
             p.text(
-                text_at + Vec2::new(0.0, -12.0),
+                text_at + Vec2::new(0.0, -11.0),
                 text_align,
                 t("bar.capture"),
-                egui::FontId::proportional(22.0),
+                egui::FontId::proportional(19.0),
                 Color32::WHITE,
             );
             p.text(
-                text_at + Vec2::new(if rtl { -1.0 } else { 1.0 }, 12.0),
+                text_at + Vec2::new(if rtl { -1.0 } else { 1.0 }, 11.0),
                 text_align,
                 t("bar.capture.sub"),
                 egui::FontId::proportional(11.5),
-                Color32::from_white_alpha(200),
+                Color32::from_white_alpha(220),
             );
             theme::keycap(
                 p,
                 key_at,
                 "PrtSc",
                 Color32::WHITE,
-                Color32::from_black_alpha(70),
+                Color32::from_black_alpha(65),
             );
             if resp.on_hover_text(t("bar.capture.tip")).clicked() {
                 self.start_capture(ctx, Pending::Overlay, None);
             }
-            let ts = Vec2::new(86.0, 104.0);
-            let rec = theme::tile(
-                ui,
-                Icon::Record,
-                &t("bar.record"),
-                &t("bar.record.sub"),
-                ts,
-                true,
-            );
-            ui.painter().circle_filled(
-                Pos2::new(rec.rect.center().x, rec.rect.min.y + ts.y * 0.36),
-                6.0,
-                crate::recording::REC_RED,
-            );
-            if rec.on_hover_text(t("bar.record.tip")).clicked() {
-                self.start_capture(ctx, Pending::RecordOverlay, None);
-            }
+            let ts = Vec2::new(158.0, 102.0);
             if theme::tile(
                 ui,
                 Icon::Fullscreen,
@@ -234,228 +208,137 @@ impl UiApp {
             {
                 self.start_capture(ctx, Pending::ScrollOverlay, None);
             }
-            if theme::tile(
+            let rec = theme::tile(
                 ui,
-                Icon::Text,
-                &t("bar.grab_text"),
-                &t("bar.grab_text.sub"),
+                Icon::Record,
+                &t("bar.record"),
+                &t("bar.record.sub"),
                 ts,
                 true,
-            )
-            .on_hover_text(t("bar.grab_text.tip"))
-            .clicked()
+            );
+            ui.painter().circle_filled(
+                rec.rect.right_top() + Vec2::new(-14.0, 14.0),
+                4.0,
+                theme::DANGER,
+            );
+            if rec.on_hover_text(t("bar.record.tip")).clicked() {
+                self.start_capture(ctx, Pending::RecordOverlay, None);
+            }
+        });
+        ui.add_space(10.0);
+        crate::h_row(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if theme::pill(ui, Icon::Text, &t("bar.grab_text"), false)
+                .on_hover_text(t("bar.grab_text.tip"))
+                .clicked()
             {
                 self.start_capture(ctx, Pending::TextOverlay, None);
             }
-            if theme::tile(
-                ui,
-                Icon::Clipboard,
-                &t("bar.paste"),
-                &t("bar.paste.sub"),
-                ts,
-                true,
-            )
-            .clicked()
+            if theme::pill(ui, Icon::Clipboard, &t("bar.paste"), false).clicked()
                 && self.run("capture.import.clipboard", json!({})).is_some()
             {
                 self.fit = true;
                 self.enter_view(ctx, View::Editor);
             }
-            if theme::tile(
+            if theme::pill(
                 ui,
-                Icon::Library,
-                &t("bar.library"),
-                &t("bar.library.sub"),
-                ts,
-                true,
+                Icon::Video,
+                &format!("{} · {}", t("bar.tutor"), t("bar.tutor.sub")),
+                false,
             )
             .clicked()
             {
-                self.enter_view(ctx, View::Library);
-            }
-            let tutor = theme::tile(ui, Icon::Video, &t("bar.tutor"), "", ts, true);
-            theme::alpha_chip(ui.painter(), tutor.rect, &t("bar.tutor.sub"));
-            if tutor.clicked() {
                 self.enter_view(ctx, View::Tutorial);
-            }
-            if theme::tile(
-                ui,
-                Icon::Gear,
-                &t("bar.settings"),
-                &t("bar.settings.sub"),
-                ts,
-                true,
-            )
-            .clicked()
-            {
-                self.open_settings(ctx);
-            }
-            let has_doc = self.session.doc.is_some();
-            if theme::tile(
-                ui,
-                Icon::Editor,
-                &t("bar.editor"),
-                &t("bar.editor.sub"),
-                ts,
-                has_doc,
-            )
-            .clicked()
-            {
-                self.enter_view(ctx, View::Editor);
             }
         });
         ui.add_space(8.0);
-        self.print_screen_row(ui);
-        ui.add_space(4.0);
-        crate::h_row(ui, |ui| {
-            ui.label(egui::RichText::new(t("bar.video")).size(11.5).color(MUTED));
-            ui.add_space(2.0);
-            self.record_options(ui);
-        });
-        ui.add_space(4.0);
-        self.status_line(ui);
-    }
-
-    /// What Print Screen does. Saved immediately, so the next keypress uses it.
-    fn print_screen_row(&mut self, ui: &mut egui::Ui) {
-        crate::h_row(ui, |ui| {
-            ui.label(
-                egui::RichText::new(t("settings.print_screen"))
-                    .size(12.0)
-                    .color(TEXT),
-            );
-            let current = self.session.settings.general.print_screen.clone();
-            let options = [
-                ("region", t("settings.print_screen.region")),
-                ("fullscreen", t("settings.print_screen.fullscreen")),
-                ("last", t("settings.print_screen.last")),
-            ];
-            let shown = options
-                .iter()
-                .find(|(v, _)| *v == current)
-                .map(|(_, l)| l.clone())
-                .unwrap_or_else(|| t("settings.print_screen.region"));
-            let mut picked = current.clone();
-            egui::ComboBox::from_id_salt("print_screen_bar")
-                .selected_text(shown)
-                .show_ui(ui, |ui| {
-                    for (v, label) in options {
-                        ui.selectable_value(&mut picked, v.to_string(), label);
-                    }
-                });
-            if picked != current
-                && let Err(e) = self
-                    .session
-                    .set_setting("general.print_screen", json!(picked))
-            {
-                self.status = format!("settings: {e}");
-            }
-        });
-    }
-
-    fn status_line(&self, ui: &mut egui::Ui) {
         crate::h_row(ui, |ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
             ui.painter().circle_filled(r.center(), 3.5, OK);
             ui.label(egui::RichText::new(&self.status).size(11.5).color(MUTED));
             self.reveal_link(ui);
+            ui.with_layout(crate::far_layout(), |ui| {
+                self.audio_toggles(ui);
+            });
         });
     }
 
-    /// Editor / library top bar: brand, capture actions, history, output actions.
+    /// Clean, uncluttered top navigation bar shared across views.
     pub(crate) fn top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut open_trim: Option<String> = None;
+        let mut back_to_editor = false;
         crate::h_row(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::hover());
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), egui::Sense::hover());
             theme::brand_mark(ui.painter(), r);
-            ui.label(egui::RichText::new("screenIt").size(15.0).strong());
-            ui.add_space(10.0);
-            if theme::pill(ui, Icon::Capture, &t("top.new_capture"), true)
-                .on_hover_text("Print Screen")
-                .clicked()
-            {
-                self.start_capture(ctx, Pending::Overlay, None);
-            }
-            if theme::icon_button(ui, Icon::Record, &t("top.record"), false, 32.0).clicked() {
-                self.start_capture(ctx, Pending::RecordOverlay, None);
-            }
-            if theme::icon_button(ui, Icon::Fullscreen, &t("top.fullscreen"), false, 32.0).clicked()
-            {
-                self.start_capture(ctx, Pending::Fullscreen, None);
-            }
-            if theme::icon_button(ui, Icon::Scroll, &t("top.scroll"), false, 32.0).clicked() {
-                self.start_capture(ctx, Pending::ScrollOverlay, None);
-            }
-            if theme::icon_button(ui, Icon::Text, &t("top.grab_text"), false, 32.0).clicked() {
-                self.start_capture(ctx, Pending::TextOverlay, None);
-            }
-            if theme::icon_button(ui, Icon::Clipboard, &t("top.paste"), false, 32.0).clicked()
-                && self.run("capture.import.clipboard", json!({})).is_some()
-            {
-                self.fit = true;
-                self.status = t("status.imported");
-                self.view = View::Editor;
-            }
-            separator(ui);
-            let lib = self.view == View::Library;
-            if theme::icon_button(ui, Icon::Library, &t("top.library"), lib, 32.0).clicked() {
-                self.view = if lib && self.session.doc.is_some() {
-                    View::Editor
-                } else {
-                    View::Library
-                };
-            }
-            if theme::icon_button(
-                ui,
-                Icon::Editor,
-                &t("top.editor"),
-                self.view == View::Editor,
-                32.0,
-            )
-            .clicked()
-            {
-                self.view = View::Editor;
-            }
-            if theme::icon_button(
-                ui,
-                Icon::Video,
-                &t("top.tutor"),
-                self.view == View::Tutorial,
-                32.0,
-            )
-            .clicked()
-                && self.view != View::Tutorial
-            {
-                self.enter_view(ctx, View::Tutorial);
-            }
-            if theme::icon_button(
-                ui,
-                Icon::Gear,
-                &t("top.settings"),
-                self.view == View::Settings,
-                32.0,
-            )
-            .clicked()
-            {
-                self.open_settings(ctx);
-            }
-            if theme::icon_button(ui, Icon::Info, &t("top.about"), false, 32.0).clicked() {
-                self.open_about(ctx);
-            }
+            ui.label(egui::RichText::new("screenIt").size(14.5).strong());
+            ui.add_space(6.0);
             if theme::pill(ui, Icon::Compact, &t("top.capture_bar"), false)
                 .on_hover_text(t("top.capture_bar.tip"))
                 .clicked()
             {
                 self.enter_view(ctx, View::Compact);
             }
+            separator(ui);
+            if theme::tab_pill(ui, Icon::Editor, &t("top.editor"), self.view == View::Editor)
+                .clicked()
+            {
+                self.enter_view(ctx, View::Editor);
+            }
+            if theme::tab_pill(
+                ui,
+                Icon::Library,
+                &t("top.library"),
+                self.view == View::Library,
+            )
+            .clicked()
+            {
+                self.enter_view(ctx, View::Library);
+            }
+            if theme::tab_pill(
+                ui,
+                Icon::Gear,
+                &t("top.settings"),
+                self.view == View::Settings,
+            )
+            .clicked()
+            {
+                self.open_settings(ctx);
+            }
+            if self.view == View::Trim {
+                separator(ui);
+                if theme::pill(ui, Icon::Back, "Back to editor", false).clicked() {
+                    back_to_editor = true;
+                }
+                ui.with_layout(crate::far_layout(), |ui| {
+                    let name = file_name_of(&self.trim.path);
+                    ui.label(egui::RichText::new(name).size(12.0).color(MUTED));
+                });
+                return;
+            }
             if self.view != View::Editor {
                 return;
             }
+            open_trim = self.top_bar_editor_actions(ui, ctx);
+        });
+        if back_to_editor {
+            self.trim.stop_audio(&mut self.session);
+            self.enter_view(ctx, View::Editor);
+        }
+        if let Some(src) = open_trim {
+            self.open_trim_view(ctx, &src);
+        }
+    }
+
+    fn top_bar_editor_actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> Option<String> {
+        let mut open_trim = None;
+        let video = self.video.as_ref().map(|v| v.path.clone());
+        if video.is_none() {
             separator(ui);
-            if theme::icon_button(ui, Icon::Undo, &t("top.undo"), false, 32.0).clicked() {
+            if theme::icon_button(ui, Icon::Undo, &t("top.undo"), false, 30.0).clicked() {
                 self.run("edit.undo", json!({}));
             }
-            if theme::icon_button(ui, Icon::Redo, &t("top.redo"), false, 32.0).clicked() {
+            if theme::icon_button(ui, Icon::Redo, &t("top.redo"), false, 30.0).clicked() {
                 self.run("edit.redo", json!({}));
             }
             if self.session.doc.is_some()
@@ -479,67 +362,64 @@ impl UiApp {
             {
                 self.hide_document_secrets(ctx);
             }
-            if self.session.doc.is_some() && self.reading.is_none() && self.video.is_none() {
-                separator(ui);
-                if theme::icon_button(ui, Icon::ZoomOut, &t("top.zoom_out"), false, 32.0).clicked()
-                {
-                    self.nudge_zoom(1.0 / 1.25);
-                }
-                ui.label(
-                    egui::RichText::new(format!("{:.0}%", self.zoom * 100.0))
-                        .size(12.0)
-                        .color(MUTED),
-                );
-                if theme::icon_button(ui, Icon::ZoomIn, &t("top.zoom_in"), false, 32.0).clicked() {
-                    self.nudge_zoom(1.25);
-                }
-                if theme::icon_button(ui, Icon::Fit, &t("top.fit"), false, 32.0).clicked() {
-                    self.fit = true;
-                }
+        }
+        ui.with_layout(crate::far_layout(), |ui| {
+            if let Some(src) = &video {
+                open_trim = self.top_bar_video_outputs(ui, src);
+            } else {
+                self.top_bar_image_outputs(ui);
             }
-            ui.with_layout(crate::far_layout(), |ui| {
-                let has_doc = self.session.doc.is_some();
-                let video = self.video.as_ref().map(|v| v.path.clone());
-                if let Some(src) = &video {
-                    if theme::pill(ui, Icon::Export, &t("top.export_mp4"), true)
-                        .on_hover_text(t("top.export_mp4.tip"))
-                        .clicked()
-                    {
-                        self.export_mp4(src);
-                    }
-                }
-                let png = if video.is_some() {
-                    t("top.export_frame")
-                } else {
-                    t("top.export_png")
-                };
-                if theme::pill_enabled(ui, Icon::Export, &png, video.is_none(), has_doc)
-                    .on_hover_text(t("top.export.tip"))
-                    .clicked()
-                {
-                    self.export_image();
-                }
-                if video.is_none()
-                    && theme::pill_enabled(ui, Icon::Save, &t("top.save"), false, has_doc)
-                        .on_hover_text(t("top.save.tip"))
-                        .clicked()
-                {
-                    let name = file_name_of(&default_output(screenit_format::EXT));
-                    if let Some(path) =
-                        ask_save_path("Save capture", &name, &[("screenIt capture", "*.scit")])
-                        && self.run("doc.save", json!({"path": path})).is_some()
-                    {
-                        self.saved_to("Capture", &path);
-                    }
-                }
-                if theme::pill_enabled(ui, Icon::Copy, &t("top.copy"), false, has_doc)
-                    .on_hover_text("Ctrl+C")
-                    .clicked()
-                {
-                    self.copy_doc();
-                }
-            });
         });
+        open_trim
+    }
+
+    fn top_bar_video_outputs(&mut self, ui: &mut egui::Ui, src: &str) -> Option<String> {
+        let has_doc = self.session.doc.is_some();
+        let mut open_trim = None;
+        if theme::pill(ui, Icon::Export, &t("top.export_mp4"), false)
+            .on_hover_text(t("top.export_mp4.tip"))
+            .clicked()
+        {
+            self.export_mp4(src);
+        }
+        if theme::pill(ui, Icon::Scissors, "Trim / Cut Video", true).clicked() {
+            open_trim = Some(src.to_string());
+        }
+        if theme::pill_enabled(ui, Icon::Export, &t("top.export_frame"), false, has_doc)
+            .on_hover_text(t("top.export.tip"))
+            .clicked()
+        {
+            self.export_image();
+        }
+        open_trim
+    }
+
+    fn top_bar_image_outputs(&mut self, ui: &mut egui::Ui) {
+        let has_doc = self.session.doc.is_some();
+        if theme::pill_enabled(ui, Icon::Export, &t("top.export_png"), true, has_doc)
+            .on_hover_text(t("top.export.tip"))
+            .clicked()
+        {
+            self.export_image();
+        }
+        if theme::pill_enabled(ui, Icon::Save, &t("top.save"), false, has_doc)
+            .on_hover_text(t("top.save.tip"))
+            .clicked()
+        {
+            let name = file_name_of(&default_output(screenit_format::EXT));
+            if let Some(path) =
+                ask_save_path("Save capture", &name, &[("screenIt capture", "*.scit")])
+                && self.run("doc.save", json!({"path": path})).is_some()
+            {
+                self.saved_to("Capture", &path);
+            }
+        }
+        if theme::pill_enabled(ui, Icon::Copy, &t("top.copy"), false, has_doc)
+            .on_hover_text("Ctrl+C")
+            .clicked()
+        {
+            self.copy_doc();
+        }
     }
 
     /// Formats the Export dialog can write. The engine picks the encoder from the extension.
@@ -593,8 +473,13 @@ impl UiApp {
     }
 
     /// Tools, the picture and the properties, in three columns that do not cover each other.
+    /// When a video is open, give it the full width without image-annotation clutter.
     pub(crate) fn editor_columns(&mut self, ui: &mut egui::Ui) {
         let rect = ui.max_rect();
+        if self.video.is_some() && self.reading.is_none() {
+            self.picture_column(ui, rect);
+            return;
+        }
         let rtl = screenit_i18n::is_rtl();
         const TOOLS: f32 = 58.0;
         const PROPS: f32 = 248.0;
@@ -808,7 +693,7 @@ impl UiApp {
                             p.circle_stroke(
                                 r.center(),
                                 13.0,
-                                Stroke::new(2.0, if selected { ACCENT2 } else { MUTED }),
+                                Stroke::new(2.0, if selected { SELECTED_BORDER } else { MUTED }),
                             );
                         }
                         if resp.clicked() {
@@ -881,7 +766,7 @@ impl UiApp {
                         self.rotate_selected(90.0);
                     }
                 }
-                if ui.button("Delete").clicked() {
+                if theme::danger_pill(ui, Icon::Trash, "Delete", true).clicked() {
                     self.delete_selected();
                 }
             });
@@ -932,7 +817,9 @@ impl UiApp {
             ui.label(egui::RichText::new(&self.status).size(12.0).color(MUTED));
             self.reveal_link(ui);
             ui.with_layout(crate::far_layout(), |ui| {
-                if let Some(t) = &self.tex {
+                if self.video.is_none()
+                    && let Some(t) = &self.tex
+                {
                     let [w, h] = t.size();
                     ui.label(
                         egui::RichText::new(format!(
@@ -1031,62 +918,43 @@ fn separator(ui: &mut egui::Ui) {
         .vline(r.center().x, r.y_range(), Stroke::new(1.0, BORDER));
 }
 
-/// Paint a subtle drop shadow and border around the document on the canvas.
+/// Paint a subtle hairline border around the document on the canvas.
 pub(crate) fn document_frame(painter: &egui::Painter, rect: Rect) {
-    painter.add(
-        egui::Shadow {
-            offset: [0, 10],
-            blur: 30,
-            spread: 2,
-            color: Color32::from_black_alpha(160),
-        }
-        .as_shape(rect, 2),
-    );
     painter.rect_stroke(
         rect,
         0.0,
-        Stroke::new(1.0, Color32::from_white_alpha(18)),
+        Stroke::new(1.0, BORDER),
         egui::StrokeKind::Outside,
     );
 }
 
-/// Dotted background for the empty canvas area.
+/// Calm flat background for the empty canvas area.
 pub(crate) fn canvas_backdrop(painter: &egui::Painter, rect: Rect) {
     painter.rect_filled(rect, 0.0, theme::CANVAS);
-    let step = 22.0;
-    let mut y = rect.min.y + step / 2.0;
-    while y < rect.max.y {
-        let mut x = rect.min.x + step / 2.0;
-        while x < rect.max.x {
-            painter.circle_filled(Pos2::new(x, y), 0.9, Color32::from_white_alpha(14));
-            x += step;
-        }
-        y += step;
-    }
 }
 
 /// Empty-state card shown when the editor has no image.
 pub(crate) fn empty_state(ui: &mut egui::Ui) {
     let rect = ui.max_rect();
     canvas_backdrop(ui.painter(), rect);
-    let card = Rect::from_center_size(rect.center(), Vec2::new(380.0, 190.0));
+    let card = Rect::from_center_size(rect.center(), Vec2::new(380.0, 184.0));
     let p = ui.painter();
-    p.rect_filled(card, 16.0, SURFACE);
+    p.rect_filled(card, 8.0, SURFACE);
     p.rect_stroke(
         card,
-        16.0,
+        8.0,
         Stroke::new(1.0, BORDER),
         egui::StrokeKind::Inside,
     );
     theme::brand_mark(
         p,
-        Rect::from_center_size(card.center() - Vec2::new(0.0, 46.0), Vec2::splat(44.0)),
+        Rect::from_center_size(card.center() - Vec2::new(0.0, 44.0), Vec2::splat(40.0)),
     );
     p.text(
-        card.center() + Vec2::new(0.0, 6.0),
+        card.center() + Vec2::new(0.0, 8.0),
         egui::Align2::CENTER_CENTER,
         "No capture yet",
-        egui::FontId::proportional(18.0),
+        egui::FontId::proportional(17.0),
         TEXT,
     );
     p.text(
@@ -1098,9 +966,9 @@ pub(crate) fn empty_state(ui: &mut egui::Ui) {
     );
     theme::keycap(
         p,
-        card.center() + Vec2::new(0.0, 62.0),
+        card.center() + Vec2::new(0.0, 60.0),
         "PrtSc",
         TEXT,
-        SURFACE2,
+        theme::SURFACE3,
     );
 }

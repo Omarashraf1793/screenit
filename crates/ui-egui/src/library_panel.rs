@@ -133,9 +133,10 @@ impl UiApp {
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 egui::Frame::default()
-                    .fill(theme::SURFACE2)
-                    .corner_radius(10)
-                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .fill(theme::SURFACE)
+                    .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                    .corner_radius(6)
+                    .inner_margin(egui::Margin::symmetric(10, 5))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             let (r, _) = ui
@@ -219,6 +220,12 @@ impl UiApp {
                                     // popup, so the scroll area does not clip it away.
                                     resp.context_menu(|ui| {
                                         ui.set_min_width(180.0);
+                                        if e["kind"].as_str() == Some("video")
+                                            && ui.button("Trim / Cut Video").clicked()
+                                        {
+                                            action = Some(("trim", id));
+                                            ui.close();
+                                        }
                                         if ui.button(screenit_i18n::t("lib.copy")).clicked() {
                                             action = Some(("copy", id));
                                             ui.close();
@@ -227,7 +234,15 @@ impl UiApp {
                                             action = Some(("open", id));
                                             ui.close();
                                         }
-                                        if ui.button(screenit_i18n::t("lib.remove")).clicked() {
+                                        if ui
+                                            .button(
+                                                egui::RichText::new(screenit_i18n::t(
+                                                    "lib.remove",
+                                                ))
+                                                .color(theme::DANGER_HOVER),
+                                            )
+                                            .clicked()
+                                        {
                                             action = Some(("delete", id));
                                             ui.close();
                                         }
@@ -242,6 +257,15 @@ impl UiApp {
         if let Some((what, id)) = action {
             match what {
                 "open" => self.open_library_entry(id, &entries, ui.ctx()),
+                "trim" => {
+                    if let Some(path) = entries
+                        .iter()
+                        .find(|e| e["id"].as_u64() == Some(id))
+                        .and_then(|e| e["path"].as_str())
+                    {
+                        self.open_trim_view(ui.ctx(), path);
+                    }
+                }
                 "copy" => {
                     if self
                         .run("library.share", json!({"id": id, "mode": "clipboard"}))
@@ -256,6 +280,16 @@ impl UiApp {
                 }
             }
         }
+    }
+
+    /// Stop playback audio and open `path` in the dedicated Trim / Cut Video view.
+    pub(crate) fn open_trim_view(&mut self, ctx: &egui::Context, path: &str) {
+        let _ = self.session.dispatch("video.audio.stop", &json!({}));
+        if let Some(v) = self.video.as_mut() {
+            v.playing = false;
+        }
+        self.trim.open(path, &mut self.session);
+        self.enter_view(ctx, View::Trim);
     }
 
     /// Load a video file into the editor and its transport bar.
@@ -323,20 +357,20 @@ impl UiApp {
         let hovered = resp.hovered();
         p.rect_filled(
             rect,
-            12.0,
+            8.0,
             if hovered {
-                theme::SURFACE2
+                theme::SURFACE3
             } else {
                 theme::SURFACE
             },
         );
         p.rect_stroke(
             rect,
-            12.0,
+            8.0,
             egui::Stroke::new(
                 1.0,
                 if hovered {
-                    theme::ACCENT
+                    theme::SELECTED_BORDER
                 } else {
                     theme::BORDER
                 },
@@ -344,7 +378,7 @@ impl UiApp {
             egui::StrokeKind::Inside,
         );
         let thumb = egui::Rect::from_min_size(rect.min, egui::vec2(THUMB_W, THUMB_H)).shrink(6.0);
-        p.rect_filled(thumb, 8.0, theme::CANVAS);
+        p.rect_filled(thumb, 6.0, theme::CANVAS);
         if let Some(Some(t)) = self.thumbs.get(&id) {
             let ts = t.size_vec2();
             let k = (thumb.width() / ts.x).min(thumb.height() / ts.y);
@@ -430,15 +464,18 @@ impl UiApp {
         v.tick(Instant::now());
         let mut pos = v.pos_ms;
         let mut close = false;
+        let mut open_trim = false;
         let mut play_at: Option<u64> = None;
         let mut pause = was_playing && !v.playing;
+        let (path, duration_ms) = (v.path.clone(), v.duration_ms);
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             let (icon, tip) = if v.playing {
                 (Icon::Pause, "Pause")
             } else {
                 (Icon::Play, "Play")
             };
-            if theme::icon_button(ui, icon, tip, true, 32.0).clicked() {
+            if theme::pill(ui, icon, tip, true).clicked() {
                 if v.pos_ms + 1 >= v.duration_ms {
                     v.pos_ms = 0;
                 }
@@ -451,8 +488,12 @@ impl UiApp {
                 }
             }
             let max = v.duration_ms - 1;
+            let slider_w = (ui.available_width() - 310.0).max(120.0);
             if ui
-                .add(egui::Slider::new(&mut pos, 0..=max).suffix(" ms"))
+                .add_sized(
+                    [slider_w, 24.0],
+                    egui::Slider::new(&mut pos, 0..=max).show_value(false),
+                )
                 .changed()
             {
                 v.pos_ms = pos;
@@ -460,14 +501,33 @@ impl UiApp {
                 play_at = None;
                 pause = true;
             }
-            if theme::icon_button(ui, Icon::Close, "Close video", false, 32.0).clicked() {
-                close = true;
-            }
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} / {}",
+                    fmt_clock_short(v.pos_ms),
+                    fmt_clock_short(duration_ms)
+                ))
+                .monospace()
+                .size(12.0)
+                .color(theme::MUTED),
+            );
+            ui.with_layout(crate::far_layout(), |ui| {
+                if theme::icon_button(ui, Icon::Close, "Close video", false, 30.0).clicked() {
+                    close = true;
+                }
+                if theme::pill(ui, Icon::Scissors, "Trim / Cut Video", true).clicked() {
+                    open_trim = true;
+                }
+            });
         });
-        let (path, want) = (v.path.clone(), v.pos_ms);
+        let want = v.pos_ms;
         let stale = v.shown_ms.is_none_or(|s| s.abs_diff(want) >= 33);
         if v.playing {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
+        if open_trim {
+            self.open_trim_view(ctx, &path);
+            return;
         }
         if close {
             let _ = self.run("video.audio.stop", json!({}));
@@ -493,6 +553,12 @@ impl UiApp {
             }
         }
     }
+}
+
+fn fmt_clock_short(ms: u64) -> String {
+    let total_s = ms / 1000;
+    let tenths = (ms % 1000) / 100;
+    format!("{:02}:{:02}.{}", total_s / 60, total_s % 60, tenths)
 }
 
 #[cfg(test)]

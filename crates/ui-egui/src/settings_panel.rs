@@ -133,9 +133,46 @@ fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(4.0);
 }
 
+fn sidebar_item(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let w = ui.available_width().max(60.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 32.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hovered = resp.hovered();
+        if selected {
+            p.rect_filled(rect, 6.0, theme::SELECTED_BG);
+            p.rect_stroke(
+                rect,
+                6.0,
+                egui::Stroke::new(1.0, theme::SELECTED_BORDER),
+                egui::StrokeKind::Inside,
+            );
+        } else if hovered {
+            p.rect_filled(rect, 6.0, theme::SURFACE3);
+        }
+        let fg = if selected || hovered { TEXT } else { MUTED };
+        let rtl = screenit_i18n::is_rtl();
+        let (x, align) = if rtl {
+            (rect.max.x - 12.0, egui::Align2::RIGHT_CENTER)
+        } else {
+            (rect.min.x + 12.0, egui::Align2::LEFT_CENTER)
+        };
+        p.text(
+            egui::pos2(x, rect.center().y),
+            align,
+            label,
+            egui::FontId::proportional(13.0),
+            fg,
+        );
+    }
+    resp
+}
+
 impl UiApp {
     pub(crate) fn settings_view(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         let mut tab = self.settings_tab;
+        let mut open_nav: Option<View> = None;
         let rtl = screenit_i18n::is_rtl();
         let side = if rtl {
             egui::Panel::right("settings_tabs")
@@ -143,9 +180,17 @@ impl UiApp {
             egui::Panel::left("settings_tabs")
         };
         side.frame(theme::panel_frame(theme::SURFACE, 12))
-            .exact_size(170.0)
+            .exact_size(196.0)
             .resizable(false)
             .show(ui, |ui| {
+                let r = ui.max_rect();
+                let edge_x = if rtl { r.min.x } else { r.max.x };
+                ui.painter().vline(
+                    edge_x,
+                    r.y_range(),
+                    egui::Stroke::new(1.0, theme::BORDER),
+                );
+                ui.spacing_mut().item_spacing.y = 4.0;
                 ui.with_layout(crate::column_layout(), |ui| {
                     for (tb, key) in [
                         (Tab::General, "settings.cat.general"),
@@ -155,9 +200,21 @@ impl UiApp {
                         (Tab::Privacy, "settings.cat.privacy"),
                         (Tab::Updates, "settings.cat.updates"),
                     ] {
-                        if ui.selectable_label(tab == tb, t(key)).clicked() {
+                        if sidebar_item(ui, &t(key), tab == tb).clicked() {
                             tab = tb;
                         }
+                    }
+                    ui.add_space(16.0);
+                    let (div, _) =
+                        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+                    ui.painter()
+                        .hline(div.x_range(), div.center().y, egui::Stroke::new(1.0, theme::BORDER));
+                    ui.add_space(6.0);
+                    if sidebar_item(ui, &format!("{} (Alpha)", t("bar.tutor")), false).clicked() {
+                        open_nav = Some(View::Tutorial);
+                    }
+                    if sidebar_item(ui, &t("bar.about"), false).clicked() {
+                        open_nav = Some(View::About);
                     }
                 });
             });
@@ -165,16 +222,19 @@ impl UiApp {
 
         let mut s = self.session.settings.clone();
         egui::CentralPanel::default()
-            .frame(theme::panel_frame(theme::BG, 22))
+            .frame(theme::panel_frame(theme::BG, 24))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.with_layout(crate::column_layout(), |ui| match tab {
-                        Tab::General => self.general_form(ui, &mut s),
-                        Tab::Recording => recording_form(ui, &mut s),
-                        Tab::Ocr => self.ocr_form(ui, &mut s),
-                        Tab::Speech => self.speech_form(ui, &mut s),
-                        Tab::Privacy => privacy_form(ui, &mut s),
-                        Tab::Updates => self.updates_form(ui, &mut s),
+                    theme::card_frame(18).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.with_layout(crate::column_layout(), |ui| match tab {
+                            Tab::General => self.general_form(ui, &mut s),
+                            Tab::Recording => self.recording_form(ui, &mut s),
+                            Tab::Ocr => self.ocr_form(ui, &mut s),
+                            Tab::Speech => self.speech_form(ui, &mut s),
+                            Tab::Privacy => privacy_form(ui, &mut s),
+                            Tab::Updates => self.updates_form(ui, &mut s),
+                        });
                     });
                 });
             });
@@ -186,6 +246,13 @@ impl UiApp {
                     self.rec_opts.system = r.system_audio;
                 }
                 Err(e) => self.status = format!("settings: {e}"),
+            }
+        }
+        if let Some(target) = open_nav {
+            if target == View::About {
+                self.open_about(&ctx);
+            } else {
+                self.enter_view(&ctx, target);
             }
         }
     }
@@ -278,53 +345,65 @@ impl UiApp {
             );
         }
         ui.add_space(6.0);
-        if theme::pill(ui, Icon::Trash, &t("settings.reset"), false).clicked() {
+        if theme::danger_pill(ui, Icon::Trash, &t("settings.reset"), true).clicked() {
             *s = Settings {
                 presets: s.presets.clone(),
                 ..Default::default()
             };
         }
     }
-}
 
-fn recording_form(ui: &mut egui::Ui, s: &mut Settings) {
-    ui.heading(t("rec.title"));
-    ui.add_space(8.0);
-    let r = &mut s.recording;
-    row(ui, &t("rec.fps"), |ui| {
-        ui.add(
-            egui::DragValue::new(&mut r.fps)
-                .range(1..=120)
-                .suffix(" fps"),
-        );
-    });
-    row(ui, &t("rec.codec"), |ui| {
-        combo(
-            ui,
-            "codec",
-            &mut r.codec,
-            &opts(&[("h264", "H.264".into()), ("h265", "H.265 (HEVC)".into())]),
-        );
-    });
-    row(ui, &t("rec.output"), |ui| {
-        combo(
-            ui,
-            "output",
-            &mut r.output,
-            &opts(&[
-                ("native", t("rec.output.native")),
-                ("1080p", "1080p".into()),
-                ("1440p", "1440p (2K)".into()),
-                ("2160p", "2160p (4K)".into()),
-            ]),
-        );
-    });
-    row(ui, &t("rec.mic"), |ui| {
-        ui.checkbox(&mut r.microphone, "");
-    });
-    row(ui, &t("rec.sysaudio"), |ui| {
-        ui.checkbox(&mut r.system_audio, "");
-    });
+    fn recording_form(&mut self, ui: &mut egui::Ui, s: &mut Settings) {
+        ui.heading(t("rec.title"));
+        ui.add_space(10.0);
+        let r = &mut s.recording;
+        row(ui, &t("rec.fps"), |ui| {
+            ui.add(
+                egui::DragValue::new(&mut r.fps)
+                    .range(1..=120)
+                    .suffix(" fps"),
+            );
+        });
+        row(ui, &t("rec.codec"), |ui| {
+            combo(
+                ui,
+                "codec",
+                &mut r.codec,
+                &opts(&[("h264", "H.264".into()), ("h265", "H.265 (HEVC)".into())]),
+            );
+        });
+        row(ui, &t("rec.output"), |ui| {
+            combo(
+                ui,
+                "output",
+                &mut r.output,
+                &opts(&[
+                    ("native", t("rec.output.native")),
+                    ("1080p", "1080p".into()),
+                    ("1440p", "1440p (2K)".into()),
+                    ("2160p", "2160p (4K)".into()),
+                ]),
+            );
+        });
+        row(ui, &t("rec.mic"), |ui| {
+            ui.checkbox(&mut r.microphone, "");
+        });
+        row(ui, &t("rec.sysaudio"), |ui| {
+            ui.checkbox(&mut r.system_audio, "");
+        });
+        ui.add_space(12.0);
+        theme::caption(ui, "Recording extras");
+        ui.add_space(6.0);
+        row(ui, "Webcam (PiP overlay)", |ui| {
+            ui.checkbox(&mut self.rec_opts.webcam, "");
+        });
+        row(ui, "Cursor effects & ripples", |ui| {
+            ui.checkbox(&mut self.rec_opts.cursor, "");
+        });
+        row(ui, "Record input log (auto-polish)", |ui| {
+            ui.checkbox(&mut self.rec_opts.polish, "");
+        });
+    }
 }
 
 impl UiApp {
@@ -376,7 +455,7 @@ impl UiApp {
                 .color(MUTED),
         );
         if !has_ar && o.language == "ar" {
-            ui.colored_label(egui::Color32::from_rgb(250, 204, 21), t("ocr.missing_ar"));
+            ui.colored_label(theme::WARN_TEXT, t("ocr.missing_ar"));
         }
         if ui.small_button(t("ocr.open_lang")).clicked() {
             let _ = std::process::Command::new("cmd")
@@ -667,7 +746,7 @@ impl UiApp {
                     }
                 }
                 if have && !self.model_dl {
-                    ui.label(egui::RichText::new("Ready").color(theme::ACCENT2));
+                    ui.label(egui::RichText::new("Ready").color(theme::OK));
                 }
             });
         });

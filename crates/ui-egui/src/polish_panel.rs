@@ -157,15 +157,15 @@ fn polished_path(video: &str) -> String {
         .into_owned()
 }
 
-/// The bar shares the widgets' default fill, so boxes and buttons vanished into it.
+/// Give polish controls crisp separation inside the bottom bar.
 fn contrast_widgets(ui: &mut egui::Ui) {
     let w = &mut ui.visuals_mut().widgets;
     w.inactive.bg_fill = theme::SURFACE3;
     w.inactive.weak_bg_fill = theme::SURFACE3;
-    w.inactive.bg_stroke = egui::Stroke::new(1.0, theme::MUTED.gamma_multiply(0.7));
-    w.hovered.bg_fill = theme::BORDER;
-    w.hovered.weak_bg_fill = theme::BORDER;
-    w.hovered.bg_stroke = egui::Stroke::new(1.0, theme::ACCENT2);
+    w.inactive.bg_stroke = egui::Stroke::new(1.0, theme::BORDER);
+    w.hovered.bg_fill = theme::SURFACE3;
+    w.hovered.weak_bg_fill = theme::SURFACE3;
+    w.hovered.bg_stroke = egui::Stroke::new(1.0, theme::SELECTED_BORDER);
 }
 
 fn summary(v: &Value) -> String {
@@ -200,6 +200,58 @@ impl UiApp {
         contrast_widgets(ui);
         let has_log = self.polish.events.is_some();
         let idle = !self.polish.running;
+        let header_text = if self.polish.running {
+            "Auto-polish & subtitles (working...)"
+        } else {
+            "Auto-polish & subtitles (optional)"
+        };
+        let mut create = false;
+        let mut transcribe = false;
+        egui::CollapsingHeader::new(
+            egui::RichText::new(header_text)
+                .size(12.5)
+                .color(theme::MUTED),
+        )
+        .id_salt("polish_collapse")
+        .default_open(self.polish.running)
+        .show(ui, |ui| {
+            let (c, tr) = self.polish_body(ui, &path, has_log, idle);
+            create = c;
+            transcribe = tr;
+        });
+
+        if transcribe
+            && self
+                .run("video.transcribe", json!({"path": path}))
+                .is_some()
+        {
+            self.polish.running = true;
+            self.status = "Transcribing...".into();
+        }
+        if create {
+            let params = self.polish.create_params(&path, has_log);
+            if self.polish.needs_transcript() && !has_transcript(&path) {
+                if self
+                    .run("video.transcribe", json!({"path": path}))
+                    .is_some()
+                {
+                    self.polish.running = true;
+                    self.polish.pending = Some(params);
+                    self.status = "Step 1 of 2: transcribing...".into();
+                }
+            } else {
+                self.start_render(params);
+            }
+        }
+    }
+
+    fn polish_body(
+        &mut self,
+        ui: &mut egui::Ui,
+        path: &str,
+        has_log: bool,
+        idle: bool,
+    ) -> (bool, bool) {
         let mut create = false;
         let mut transcribe = false;
         let label = |ui: &mut egui::Ui, name: &str, tip: &str| {
@@ -307,8 +359,21 @@ impl UiApp {
                 ("Create video", egui::Color32::WHITE)
             };
             let btn = egui::Button::new(egui::RichText::new(text).strong().color(color))
-                .fill(theme::ACCENT)
-                .min_size(egui::vec2(140.0, 30.0));
+                .fill(if idle && !todo.is_empty() {
+                    theme::ACCENT
+                } else {
+                    theme::SURFACE
+                })
+                .stroke(egui::Stroke::new(
+                    1.0,
+                    if idle && !todo.is_empty() {
+                        theme::ACCENT
+                    } else {
+                        theme::BORDER
+                    },
+                ))
+                .corner_radius(6.0)
+                .min_size(egui::vec2(140.0, 28.0));
             if ui
                 .add_enabled(idle && !todo.is_empty(), btn)
                 .on_hover_text("Everything ticked above, in one new file next to the recording")
@@ -322,7 +387,7 @@ impl UiApp {
                 ui.weak(format!(
                     "{} -> {}",
                     todo.join(", "),
-                    Path::new(&polished_path(&path))
+                    Path::new(&polished_path(path))
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default()
@@ -330,29 +395,7 @@ impl UiApp {
             }
         });
 
-        if transcribe
-            && self
-                .run("video.transcribe", json!({"path": path}))
-                .is_some()
-        {
-            self.polish.running = true;
-            self.status = "Transcribing...".into();
-        }
-        if create {
-            let params = self.polish.create_params(&path, has_log);
-            if self.polish.needs_transcript() && !has_transcript(&path) {
-                if self
-                    .run("video.transcribe", json!({"path": path}))
-                    .is_some()
-                {
-                    self.polish.running = true;
-                    self.polish.pending = Some(params);
-                    self.status = "Step 1 of 2: transcribing...".into();
-                }
-            } else {
-                self.start_render(params);
-            }
-        }
+        (create, transcribe)
     }
 
     fn start_render(&mut self, params: Value) {

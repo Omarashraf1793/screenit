@@ -3,7 +3,7 @@
 //! text box. Everything changes the document through engine commands.
 
 use crate::UiApp;
-use crate::theme::ACCENT2;
+use crate::theme::SELECTED_BORDER;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use screenit_doc::{ObjectKind, rotate_point};
 use screenit_geom::PointF;
@@ -259,7 +259,7 @@ pub(crate) fn paint(
     to_screen: &impl Fn(Pos2) -> Pos2,
     editing: bool,
 ) {
-    let accent = Stroke::new(1.5, ACCENT2);
+    let accent = Stroke::new(1.5, SELECTED_BORDER);
     let halo = Stroke::new(3.5, Color32::from_black_alpha(110));
     if sel.boxy {
         let corners: Vec<Pos2> = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
@@ -270,11 +270,11 @@ pub(crate) fn paint(
         painter.add(egui::Shape::closed_line(corners, accent));
     }
     if let Some((a, b)) = sel.ends {
-        painter.line_segment([to_screen(a), to_screen(b)], Stroke::new(1.0, ACCENT2));
+        painter.line_segment([to_screen(a), to_screen(b)], Stroke::new(1.0, SELECTED_BORDER));
     }
     if let Some(t) = sel.tail {
         let anchor = to_screen(sel.center());
-        painter.line_segment([anchor, to_screen(t)], Stroke::new(1.0, ACCENT2));
+        painter.line_segment([anchor, to_screen(t)], Stroke::new(1.0, SELECTED_BORDER));
     }
     let pts = handle_points(sel, to_screen);
     for (h, p) in &pts {
@@ -286,7 +286,7 @@ pub(crate) fn paint(
                 painter.circle_stroke(*p, 6.0, accent);
             }
             Handle::End(_) => {
-                painter.circle_filled(*p, 6.0, ACCENT2);
+                painter.circle_filled(*p, 6.0, SELECTED_BORDER);
                 painter.circle_stroke(*p, 6.0, Stroke::new(1.5, Color32::WHITE));
             }
             Handle::Box(..) => {

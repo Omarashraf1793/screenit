@@ -1,7 +1,7 @@
 //! A short always-on-top notice. It stays visible while the main window is parked off-screen.
 
 use crate::UiApp;
-use eframe::egui::{self, Color32, Pos2, ViewportBuilder, ViewportId};
+use eframe::egui::{self, Pos2, ViewportBuilder, ViewportId};
 use std::time::{Duration, Instant};
 
 #[derive(Clone)]
@@ -75,22 +75,23 @@ pub fn drive(app: &mut UiApp, ctx: &egui::Context) {
     let mut dismiss = false;
     ctx.show_viewport_immediate(ViewportId::from_hash_of("scit-toast"), builder, |ui, _| {
         egui::Frame::default()
-            .fill(Color32::from_rgb(30, 32, 44))
-            .corner_radius(12)
+            .fill(crate::theme::SURFACE)
+            .stroke(egui::Stroke::new(1.0, crate::theme::BORDER))
+            .corner_radius(8)
             .inner_margin(14)
             .show(ui, |ui| {
                 ui.with_layout(crate::column_layout(), |ui| {
                     ui.label(
                         egui::RichText::new(&notice.title)
-                            .size(14.0)
+                            .size(13.5)
                             .strong()
-                            .color(Color32::WHITE),
+                            .color(crate::theme::TEXT),
                     );
                     if !notice.detail.is_empty() {
                         ui.label(
                             egui::RichText::new(&notice.detail)
-                                .size(12.5)
-                                .color(Color32::from_rgb(180, 186, 204)),
+                                .size(12.0)
+                                .color(crate::theme::MUTED),
                         );
                     }
                     if !notice.progress {
