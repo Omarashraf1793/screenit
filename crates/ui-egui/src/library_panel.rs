@@ -285,6 +285,21 @@ impl UiApp {
         self.status = "This file is not in the library index.".to_string();
     }
 
+    pub(crate) fn clear_open_image(&mut self) {
+        let _ = self.session.dispatch("doc.close", &json!({}));
+        self.tex = None;
+        self.doc_rev = self.doc_rev.wrapping_add(1);
+        self.tex_rev = self.doc_rev;
+        self.selected = None;
+        self.editing = None;
+        self.gesture = None;
+        self.drag = None;
+        self.pen.clear();
+        self.sel_synced = None;
+        self.reading = None;
+        self.last_saved = None;
+    }
+
     pub(crate) fn execute_delete_entry(&mut self, id: u64, delete_file: bool) {
         let removed_path = self
             .session
@@ -307,11 +322,20 @@ impl UiApp {
             )
             .is_some()
         {
-            if let Some(p) = removed_path
-                && self.video_editor.is_open()
-                && self.video_editor.path == p
-            {
+            let matches_saved = removed_path.as_deref().is_some_and(|p| {
+                self.last_saved
+                    .as_deref()
+                    .is_some_and(|l| l.to_string_lossy().eq_ignore_ascii_case(p))
+            });
+            let matches_video = removed_path
+                .as_deref()
+                .is_some_and(|p| self.video_editor.is_open() && self.video_editor.path == p);
+            let lib_empty = self.session.library.is_empty();
+            if matches_video || (lib_empty && self.video_editor.is_open()) {
                 self.video_editor.close(&mut self.session);
+            }
+            if matches_saved || lib_empty {
+                self.clear_open_image();
             }
             self.status = if delete_file {
                 "Capture deleted from disk and library.".to_string()
@@ -349,6 +373,8 @@ impl UiApp {
         };
         if e["kind"].as_str() == Some("text") {
             self.video_editor.close(&mut self.session);
+            self.clear_open_image();
+            self.last_saved = e["path"].as_str().map(PathBuf::from);
             let body = e["body"].as_str().unwrap_or("").to_string();
             self.reading = Some(screenit_i18n::display(&body));
             self.enter_view(ctx, View::Editor);
@@ -361,6 +387,10 @@ impl UiApp {
             self.open_video_in_editor(ctx, &path, None);
         } else if self.run("library.open", json!({"id": id})).is_some() {
             self.video_editor.close(&mut self.session);
+            self.selected = None;
+            self.editing = None;
+            self.sel_synced = None;
+            self.last_saved = e["path"].as_str().map(PathBuf::from);
             self.fit = true;
             self.enter_view(ctx, View::Editor);
             self.status = "Opened from library".into();

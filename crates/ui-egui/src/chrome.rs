@@ -3,14 +3,7 @@
 
 use crate::icons::Icon;
 use crate::theme::{self, ACCENT, BORDER, MUTED, OK, SELECTED_BORDER, SURFACE, TEXT};
-use crate::{Pending, Tool, UiApp, View, ask_save_path, default_output};
-
-fn file_name_of(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_name()
-        .map(|f| f.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
+use crate::{Pending, Tool, UiApp, View, default_filename};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use screenit_i18n::{t, tf};
 use serde_json::json;
@@ -346,6 +339,7 @@ impl UiApp {
             if compact_action(ui, Icon::Clipboard, &t("bar.paste"), sz).clicked()
                 && self.run("capture.import.clipboard", json!({})).is_some()
             {
+                self.last_saved = None;
                 self.fit = true;
                 self.enter_view(ctx, View::Editor);
             }
@@ -522,9 +516,9 @@ impl UiApp {
             .on_hover_text(t("top.save.tip"))
             .clicked()
         {
-            let name = file_name_of(&default_output(screenit_format::EXT));
+            let name = default_filename(screenit_format::EXT);
             if let Some(path) =
-                ask_save_path("Save capture", &name, &[("screenIt capture", "*.scit")])
+                self.ask_save_path("Save capture", &name, &[("screenIt capture", "*.scit")])
                 && self.run("doc.save", json!({"path": path})).is_some()
             {
                 self.saved_to("Capture", &path);
@@ -550,8 +544,9 @@ impl UiApp {
     ];
 
     pub(crate) fn export_image(&mut self) {
-        let name = file_name_of(&default_output("png"));
-        let Some(path) = ask_save_path(&t("top.export_png"), &name, Self::EXPORT_FILTERS) else {
+        let name = default_filename("png");
+        let Some(path) = self.ask_save_path(&t("top.export_png"), &name, Self::EXPORT_FILTERS)
+        else {
             return;
         };
         if self.run("doc.export", json!({"path": path})).is_some() {
@@ -564,8 +559,8 @@ impl UiApp {
     }
 
     pub(crate) fn export_mp4(&mut self, src: &str) {
-        let name = file_name_of(src);
-        if let Some(path) = ask_save_path("Export MP4", &name, &[("MP4 video", "*.mp4")])
+        let name = default_filename("mp4");
+        if let Some(path) = self.ask_save_path("Export MP4", &name, &[("MP4 video", "*.mp4")])
             && self
                 .run("video.export", json!({"path": src, "output": path}))
                 .is_some()

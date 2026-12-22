@@ -240,6 +240,10 @@ pub struct UiApp {
     scroll: Option<scrolling::ScrollRun>,
     /// Last file written (capture, export, recording): drives "Show in folder".
     pub(crate) last_saved: Option<std::path::PathBuf>,
+    /// Last folder picked in a Save As dialog during this session.
+    pub(crate) last_export_dir: Option<std::path::PathBuf>,
+    /// Center the window once sizing/un-maximizing/restore settles.
+    center_pending: bool,
     /// The dark title bar has been applied to the native window.
     framed: bool,
     quit: bool,
@@ -342,6 +346,8 @@ impl UiApp {
             recording: None,
             scroll: None,
             last_saved: None,
+            last_export_dir: None,
+            center_pending: false,
             framed: false,
             quit: false,
             start_hidden: false,
@@ -445,6 +451,11 @@ impl UiApp {
             let [w, h] = EDITOR_SIZE;
             let (w, h) = screenit_platform::window::fit_points(w, h);
             let _ = screenit_platform::window::set_client_size(w, h);
+            if !self.tray && self.saved_pos.is_none() {
+                self.center_pending = !screenit_platform::window::center_on_monitor(None);
+            } else {
+                self.center_pending = true;
+            }
             return;
         }
         if zoomed {
@@ -453,6 +464,7 @@ impl UiApp {
         let (w, h) = screenit_platform::window::fit_points(COMPACT_SIZE[0], COMPACT_SIZE[1]);
         // Un-maximizing is asynchronous and restores the old size, so keep setting this one.
         self.view_goal = Some((w, h, 90));
+        self.center_pending = true;
         let _ = screenit_platform::window::set_client_size(w, h);
     }
 
@@ -477,6 +489,14 @@ impl UiApp {
         let done = screenit_platform::window::set_client_size(w, h);
         let left = left.saturating_sub(1);
         self.view_goal = (left > 0 && !(done && left < 85)).then_some((w, h, left));
+        if self.view_goal.is_none()
+            && self.center_pending
+            && !self.tray
+            && self.saved_pos.is_none()
+            && screenit_platform::window::center_on_monitor(None)
+        {
+            self.center_pending = false;
+        }
         ctx.request_repaint();
     }
 
@@ -509,6 +529,17 @@ impl UiApp {
             if self.apply_view_size(ctx) {
                 self.size_fixes = self.size_fixes.saturating_add(1);
             }
+        }
+        if self.center_pending
+            && !self.tray
+            && self.saved_pos.is_none()
+            && self.overlay.is_none()
+            && self.pending.is_none()
+            && self.view_goal.is_none()
+            && !screenit_platform::window::is_iconic()
+            && screenit_platform::window::center_on_monitor(None)
+        {
+            self.center_pending = false;
         }
         if !self.nudge_started {
             self.nudge_started = true;
@@ -596,6 +627,11 @@ impl UiApp {
     fn restore_window(&mut self, ctx: &egui::Context) {
         // Coming back maximized must not be followed by "un-minimize": that restore
         // undoes the maximize and leaves the old frame on screen.
+        let anchor = if self.tray {
+            self.home
+        } else {
+            self.saved_pos
+        };
         let zoomed = if self.tray {
             let (x, y) = self.home.unwrap_or((120, 80));
             let zoomed = screenit_platform::window::leave_tray(x, y);
@@ -604,12 +640,31 @@ impl UiApp {
             self.saved_pos = None;
             zoomed
         } else {
-            if let Some((x, y)) = self.saved_pos.take() {
+            if let Some((x, y)) = self.saved_pos.take()
+                && !self.center_pending
+            {
                 screenit_platform::window::move_main(x, y);
             }
             false
         };
-        if !zoomed {
+        if self.view == View::Compact && zoomed {
+            screenit_platform::window::set_main_maximized(false);
+        }
+        if self.center_pending && (!zoomed || self.view == View::Compact) {
+            let [tw, th] = if self.view == View::Compact {
+                COMPACT_SIZE
+            } else {
+                EDITOR_SIZE
+            };
+            // Move onto the target monitor first so DPI scaling reads that monitor's DPI.
+            let _ = screenit_platform::window::center_on_monitor(anchor);
+            let (w, h) = screenit_platform::window::fit_points(tw, th);
+            let _ = screenit_platform::window::set_client_size(w, h);
+            if screenit_platform::window::center_on_monitor(anchor) {
+                self.center_pending = false;
+            }
+        }
+        if !zoomed || self.view == View::Compact {
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         }
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -1000,25 +1055,46 @@ impl UiApp {
         self.status = format!("{what} saved to {path}");
         self.last_saved = Some(path.into());
     }
+    /// Folder used for new recordings and as the initial folder of Save As dialogs.
+    pub(crate) fn preferred_save_dir(&self) -> std::path::PathBuf {
+        self.session
+            .prefs
+            .auto_save_dir
+            .clone()
+            .unwrap_or_else(screenit_platform::shell::output_dir)
+    }
+
+    /// Native Save As dialog starting in the last chosen folder (or configured save folder);
+    /// `None` when cancelled. Never creates `<Pictures>\screenIt` on its own.
+    pub(crate) fn ask_save_path(
+        &mut self,
+        title: &str,
+        default_name: &str,
+        filters: &[(&str, &str)],
+    ) -> Option<String> {
+        let dir = self
+            .last_export_dir
+            .clone()
+            .filter(|d| d.is_dir())
+            .unwrap_or_else(|| self.preferred_save_dir());
+        let chosen = screenit_platform::shell::save_dialog(title, &dir, default_name, filters)?;
+        if let Some(parent) = chosen.parent().filter(|p| p.is_dir()) {
+            self.last_export_dir = Some(parent.to_path_buf());
+        }
+        Some(chosen.to_string_lossy().into_owned())
+    }
 }
 
-/// Native Save As dialog starting in the screenIt folder; `None` when cancelled.
-pub(crate) fn ask_save_path(
-    title: &str,
-    default_name: &str,
-    filters: &[(&str, &str)],
-) -> Option<String> {
-    let dir = screenit_platform::shell::output_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    screenit_platform::shell::save_dialog(title, &dir, default_name, filters)
-        .map(|p| p.to_string_lossy().into_owned())
-}
-
-pub(crate) fn default_output(ext: &str) -> String {
-    let dir = screenit_platform::shell::output_dir();
-    let _ = std::fs::create_dir_all(&dir);
+/// Local timestamp filename (e.g. `2026-12-22_10-15-30.png`) with no filesystem side effects.
+pub(crate) fn default_filename(ext: &str) -> String {
     let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
-    dir.join(format!("{stamp}.{ext}"))
+    format!("{stamp}.{ext}")
+}
+
+/// Timestamped output path inside `dir`, creating `dir` only when a recorder needs it.
+pub(crate) fn default_output_in(dir: &std::path::Path, ext: &str) -> String {
+    let _ = std::fs::create_dir_all(dir);
+    dir.join(default_filename(ext))
         .to_string_lossy()
         .into_owned()
 }
@@ -1049,6 +1125,7 @@ impl eframe::App for UiApp {
             } else {
                 // Closing the app always resets to the main Capture Window on next open.
                 self.enter_view(ctx, View::Compact);
+                self.center_pending = true;
                 self.send_to_tray();
             }
         } else if iconic
@@ -1267,6 +1344,7 @@ impl UiApp {
         match action {
             UnsavedAction::HideToTray => {
                 self.enter_view(ctx, View::Compact);
+                self.center_pending = true;
                 self.send_to_tray();
             }
             UnsavedAction::QuitApp => self.quit = true,
@@ -1381,6 +1459,7 @@ pub fn run(
                 let rx = setup(Waker(cc.egui_ctx.clone()));
                 let mut app = UiApp::new(session, rx);
                 app.start_hidden = start_hidden;
+                app.center_pending = !start_hidden;
                 Ok(Box::new(app))
             }),
         );

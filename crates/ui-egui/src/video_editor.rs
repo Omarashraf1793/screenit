@@ -12,7 +12,7 @@ use crate::trim_ffmpeg::{
     is_same_file, kept_duration_ms, kept_to_source, merge_cuts, source_to_kept, start_export,
 };
 use crate::video_worker::{PREVIEW_DRAG_MAX_W, PREVIEW_MAX_W, VideoWorker, WorkerMsg};
-use crate::{UiApp, ask_save_path, theme};
+use crate::{UiApp, default_filename, theme};
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2};
 use screenit_engine::Session;
 use serde_json::json;
@@ -1334,12 +1334,10 @@ impl UiApp {
         let default_name = default_trimmed_path(&src)
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "video_trimmed.mp4".to_string());
-        let Some(chosen) = ask_save_path(
-            "Export trimmed MP4",
-            &default_name,
-            &[("MP4 video", "*.mp4")],
-        ) else {
+            .unwrap_or_else(|| default_filename("mp4"));
+        let Some(chosen) =
+            self.ask_save_path("Export MP4", &default_name, &[("MP4 video", "*.mp4")])
+        else {
             return;
         };
         let mut out = PathBuf::from(chosen);
@@ -1376,10 +1374,8 @@ impl UiApp {
         if !self.video_editor.is_open() {
             return;
         }
-        let total_s = self.video_editor.pos_ms / 1000;
-        let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
-        let default_name = format!("{stamp}_frame_{:02}-{:02}.png", total_s / 60, total_s % 60);
-        let Some(out) = ask_save_path("Export video frame", &default_name, &[("PNG", "*.png")])
+        let default_name = default_filename("png");
+        let Some(out) = self.ask_save_path("Export video frame", &default_name, &[("PNG", "*.png")])
         else {
             return;
         };

@@ -759,6 +759,68 @@ pub fn move_main(x: i32, y: i32) {
     }
 }
 
+/// Center the main window within the work area of `anchor`'s monitor (or the window's nearest
+/// monitor, falling back to the primary monitor if parked off-screen) without resizing it.
+pub fn center_on_monitor(anchor: Option<(i32, i32)>) -> bool {
+    if is_iconic() || is_maximized() {
+        return false;
+    }
+    let Some(h) = main_window() else {
+        return false;
+    };
+    let mut outer = RECT::default();
+    // SAFETY: valid window handle owned by this process; `outer` is writable.
+    if unsafe { GetWindowRect(h, &mut outer) } == 0 {
+        return false;
+    }
+    let w = outer.right - outer.left;
+    let ht = outer.bottom - outer.top;
+    if w <= 0 || ht <= 0 {
+        return false;
+    }
+    let monitor = if let Some((ax, ay)) = anchor.filter(|&(x, y)| x > -30_000 && y > -30_000) {
+        let pt = windows_sys::Win32::Foundation::POINT { x: ax, y: ay };
+        // SAFETY: plain value argument; nearest monitor is returned for any point.
+        unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) }
+    } else if outer.left < -30_000 || outer.top < -30_000 {
+        let origin = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        // SAFETY: plain value argument; nearest monitor (primary) is returned.
+        unsafe { MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST) }
+    } else {
+        // SAFETY: valid window handle owned by this process.
+        unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }
+    };
+    if monitor.is_null() {
+        return false;
+    }
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        // SAFETY: MONITORINFO is plain data; zero is valid before cbSize is set.
+        ..unsafe { std::mem::zeroed() }
+    };
+    // SAFETY: `info.cbSize` is set; `monitor` came from MonitorFrom*.
+    if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+        return false;
+    }
+    let a = info.rcWork;
+    let aw = a.right - a.left;
+    let ah = a.bottom - a.top;
+    let x = (a.left + (aw - w) / 2).clamp(a.left, (a.right - w).max(a.left));
+    let y = (a.top + (ah - ht) / 2).clamp(a.top, (a.bottom - ht).max(a.top));
+    // SAFETY: valid window handle owned by this process.
+    unsafe {
+        SetWindowPos(
+            h,
+            std::ptr::null_mut(),
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        ) != 0
+    }
+}
+
 /// Windows can route Print Screen to the Snipping Tool, which prevents any other app from owning
 /// it. Turn that routing off for the current user so screenIt's Print Screen hotkey works.
 pub fn release_print_screen_from_snipping() {

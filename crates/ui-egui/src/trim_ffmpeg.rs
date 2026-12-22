@@ -245,18 +245,14 @@ pub(crate) fn cut_seam_positions(cuts: &[CutRange], duration_ms: u64) -> Vec<(us
 
 pub(crate) fn default_trimmed_path(src: &Path) -> PathBuf {
     let dir = src.parent().unwrap_or_else(|| Path::new("."));
-    let stem = src
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "video".to_string());
-    let first = dir.join(format!("{stem}_trimmed.mp4"));
-    if !first.exists() {
+    let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
+    let first = dir.join(format!("{stamp}.mp4"));
+    if !first.exists() && !is_same_file(src, &first) {
         return first;
     }
     for i in 2..1000u32 {
-        let cand = dir.join(format!("{stem}_trimmed_{i}.mp4"));
-        if !cand.exists() {
+        let cand = dir.join(format!("{stamp}_{i}.mp4"));
+        if !cand.exists() && !is_same_file(src, &cand) {
             return cand;
         }
     }

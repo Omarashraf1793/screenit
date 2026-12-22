@@ -4,7 +4,7 @@
 
 use crate::icons::{self, Icon};
 use crate::theme::{self, BORDER, MUTED, SURFACE, SURFACE2, SURFACE3, TEXT};
-use crate::{UiApp, default_output};
+use crate::{UiApp, default_output_in};
 use eframe::egui::{
     self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2, ViewportBuilder, ViewportId,
 };
@@ -23,7 +23,9 @@ const FRAME_TITLES: [&str; 4] = [
 /// Thickness of each side of the recording frame, in logical points.
 const FRAME_PT: f32 = 8.0;
 pub(crate) const REC_RED: Color32 = theme::DANGER;
-const COLLAPSED_W: f32 = 150.0;
+const COLLAPSED_W: f32 = 208.0;
+const COLLAPSED_H: f32 = 48.0;
+const WAITING_W: f32 = 500.0;
 const COUNTDOWN: Duration = Duration::from_secs(3);
 const BAR_H: f32 = 64.0;
 
@@ -89,6 +91,8 @@ enum Action {
     DragStart,
     DragEnd,
     ToggleCollapse,
+    ToggleMic,
+    ToggleSystem,
 }
 
 /// Toolbar placement (physical px): centred under the area, else above it, else inside its
@@ -155,6 +159,7 @@ impl UiApp {
                 let _ = cam.frame();
             }
         }
+        let out_dir = self.preferred_save_dir();
         self.recording = Some(RecUi {
             region,
             screen,
@@ -167,7 +172,7 @@ impl UiApp {
             drag: None,
             collapsed: false,
             opts: self.rec_opts,
-            output: default_output("mp4"),
+            output: default_output_in(&out_dir, "mp4"),
             paused: false,
             elapsed_ms: 0,
             cam_tex: None,
@@ -320,15 +325,20 @@ impl UiApp {
         }
 
         let ppp = ctx.pixels_per_point().max(0.1);
-        let w = if r.collapsed {
-            COLLAPSED_W
-        } else if r.opts.webcam {
-            470.0
+        let cam_pad = if r.opts.webcam && !r.collapsed {
+            108.0
         } else {
-            360.0
+            0.0
+        };
+        let (w, h) = if r.collapsed {
+            (COLLAPSED_W, COLLAPSED_H)
+        } else if r.waiting {
+            (WAITING_W + cam_pad, BAR_H)
+        } else {
+            (360.0 + cam_pad, BAR_H)
         };
         let (bw, bh) = screenit_platform::window::size_of_titled(TOOLBAR_TITLE)
-            .unwrap_or(((w * ppp) as i32, (BAR_H * ppp) as i32));
+            .unwrap_or(((w * ppp) as i32, (h * ppp) as i32));
         let (px, py) = bar_target(r, bw, bh);
         let (ix, iy) = *r.bar_init.get_or_insert((px, py));
         let builder = ViewportBuilder::default()
@@ -338,7 +348,7 @@ impl UiApp {
             .with_taskbar(false)
             .with_resizable(false)
             .with_position(Pos2::new(ix as f32 / ppp, iy as f32 / ppp))
-            .with_inner_size([w, BAR_H]);
+            .with_inner_size([w, h]);
         let mut action = Action::None;
         ctx.show_viewport_immediate(
             ViewportId::from_hash_of("scit-rec-toolbar"),
@@ -350,7 +360,7 @@ impl UiApp {
             },
         );
         // Physical pixels, so mixed-scale monitors cannot push the bar out of view.
-        if let Some(at) = screenit_platform::window::place_bar(TOOLBAR_TITLE, w, BAR_H, (px, py)) {
+        if let Some(at) = screenit_platform::window::place_bar(TOOLBAR_TITLE, w, h, (px, py)) {
             r.bar_pos = Some(at);
         }
         if !r.excluded {
@@ -393,7 +403,28 @@ impl UiApp {
             Action::ToggleCollapse => {
                 if let Some(r) = &mut self.recording {
                     r.collapsed = !r.collapsed;
+                    ctx.request_repaint();
                 }
+            }
+            Action::ToggleMic => {
+                if let Some(r) = &mut self.recording {
+                    r.opts.mic = !r.opts.mic;
+                    self.rec_opts.mic = r.opts.mic;
+                }
+                let mut s = self.session.settings.clone();
+                s.recording.microphone = self.rec_opts.mic;
+                let _ = self.session.replace_settings(s);
+                ctx.request_repaint();
+            }
+            Action::ToggleSystem => {
+                if let Some(r) = &mut self.recording {
+                    r.opts.system = !r.opts.system;
+                    self.rec_opts.system = r.opts.system;
+                }
+                let mut s = self.session.settings.clone();
+                s.recording.system_audio = self.rec_opts.system;
+                let _ = self.session.replace_settings(s);
+                ctx.request_repaint();
             }
             Action::Start => {
                 if let Some(r) = &mut self.recording {
@@ -571,7 +602,7 @@ fn toolbar(ui: &mut egui::Ui, r: &RecUi) -> Action {
     }
     let mut x = full.min.x + 12.0;
     let cy = full.center().y;
-    if r.opts.webcam {
+    if r.opts.webcam && !r.collapsed {
         let cam = Rect::from_min_size(Pos2::new(x, cy - 27.0), Vec2::new(96.0, 54.0));
         p.rect_filled(cam, 6.0, theme::CANVAS);
         if let Some(t) = &r.cam_tex {
@@ -584,35 +615,12 @@ fn toolbar(ui: &mut egui::Ui, r: &RecUi) -> Action {
         x = cam.max.x + 12.0;
     }
     if r.waiting {
-        let start = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::new(150.0, 36.0));
-        let resp = ui.interact(start, ui.scope_id().with("rec-start"), egui::Sense::click());
-        let fill = if resp.hovered() {
-            theme::DANGER_HOVER
+        let next = toolbar_waiting(ui, &p, full, x, cy, r);
+        return if matches!(next, Action::None) {
+            action
         } else {
-            theme::DANGER
+            next
         };
-        p.rect_filled(start, 6.0, fill);
-        p.text(
-            start.center(),
-            egui::Align2::CENTER_CENTER,
-            "Start recording",
-            egui::FontId::proportional(14.0),
-            Color32::WHITE,
-        );
-        p.text(
-            Pos2::new(start.max.x + 12.0, cy),
-            egui::Align2::LEFT_CENTER,
-            format!("{} × {}", r.region.w, r.region.h),
-            egui::FontId::proportional(11.5),
-            MUTED,
-        );
-        let b = Rect::from_center_size(Pos2::new(full.max.x - 30.0, cy), Vec2::splat(36.0));
-        if button(ui, b, Icon::Close, "Cancel", false).clicked() {
-            action = Action::Cancel;
-        } else if resp.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            action = Action::Start;
-        }
-        return action;
     }
     if let Some(end) = r.countdown_end {
         let left = end
@@ -651,11 +659,37 @@ fn toolbar(ui: &mut egui::Ui, r: &RecUi) -> Action {
     }
     // Live: blinking dot + timer.
     let blink = r.paused || (r.elapsed_ms / 600) % 2 == 0;
-    let dot = Pos2::new(x + 7.0, cy);
+    let dot = Pos2::new(x + 6.0, cy);
+    let dot_r = if r.collapsed { 5.0 } else { 6.0 };
     if blink {
-        p.circle_filled(dot, 6.0, if r.paused { MUTED } else { REC_RED });
+        p.circle_filled(dot, dot_r, if r.paused { MUTED } else { REC_RED });
     } else {
-        p.circle_stroke(dot, 6.0, Stroke::new(1.5, REC_RED));
+        p.circle_stroke(dot, dot_r, Stroke::new(1.5, REC_RED));
+    }
+    if r.collapsed {
+        p.text(
+            Pos2::new(x + 18.0, cy - 6.0),
+            egui::Align2::LEFT_CENTER,
+            fmt_time(r.elapsed_ms),
+            egui::FontId::monospace(17.0),
+            TEXT,
+        );
+        p.text(
+            Pos2::new(x + 19.0, cy + 10.5),
+            egui::Align2::LEFT_CENTER,
+            if r.paused { "Paused" } else { "Recording" },
+            egui::FontId::proportional(10.0),
+            MUTED,
+        );
+        let stop = Rect::from_center_size(Pos2::new(full.max.x - 24.0, cy), Vec2::splat(32.0));
+        let grow = Rect::from_center_size(Pos2::new(full.max.x - 62.0, cy), Vec2::splat(32.0));
+        if button(ui, grow, Icon::Compact, "Show the full bar", false).clicked() {
+            action = Action::ToggleCollapse;
+        }
+        if button(ui, stop, Icon::Stop, "Stop and open in the editor", true).clicked() {
+            action = Action::Stop;
+        }
+        return action;
     }
     p.text(
         Pos2::new(x + 20.0, cy - 7.0),
@@ -671,17 +705,6 @@ fn toolbar(ui: &mut egui::Ui, r: &RecUi) -> Action {
         egui::FontId::proportional(11.0),
         MUTED,
     );
-    if r.collapsed {
-        let stop = Rect::from_center_size(Pos2::new(full.max.x - 24.0, cy), Vec2::splat(34.0));
-        let grow = Rect::from_center_size(Pos2::new(full.max.x - 62.0, cy), Vec2::splat(34.0));
-        if button(ui, grow, Icon::Compact, "Show the full bar", false).clicked() {
-            action = Action::ToggleCollapse;
-        }
-        if button(ui, stop, Icon::Stop, "Stop and open in the editor", true).clicked() {
-            action = Action::Stop;
-        }
-        return action;
-    }
     // Source indicators.
     let mut ix = x + 110.0;
     for (on, icon, tip) in [
@@ -717,6 +740,100 @@ fn toolbar(ui: &mut egui::Ui, r: &RecUi) -> Action {
         action = Action::Stop;
     }
     action
+}
+
+fn toolbar_waiting(
+    ui: &mut egui::Ui,
+    p: &egui::Painter,
+    full: Rect,
+    x: f32,
+    cy: f32,
+    r: &RecUi,
+) -> Action {
+    let start = Rect::from_min_size(Pos2::new(x, cy - 18.0), Vec2::new(136.0, 36.0));
+    let resp = ui.interact(start, ui.scope_id().with("rec-start"), Sense::click());
+    let fill = if resp.hovered() {
+        theme::DANGER_HOVER
+    } else {
+        theme::DANGER
+    };
+    p.rect_filled(start, 6.0, fill);
+    p.text(
+        start.center(),
+        egui::Align2::CENTER_CENTER,
+        "Start recording",
+        egui::FontId::proportional(13.5),
+        Color32::WHITE,
+    );
+    let mic = Rect::from_min_size(Pos2::new(start.max.x + 10.0, cy - 16.0), Vec2::new(72.0, 32.0));
+    let sys = Rect::from_min_size(Pos2::new(mic.max.x + 6.0, cy - 16.0), Vec2::new(84.0, 32.0));
+    let mic_resp = toggle_button(ui, mic, Icon::Mic, "Mic", "Microphone", r.opts.mic);
+    let sys_resp = toggle_button(ui, sys, Icon::Speaker, "Audio", "System audio", r.opts.system);
+    p.text(
+        Pos2::new(sys.max.x + 12.0, cy),
+        egui::Align2::LEFT_CENTER,
+        format!("{} × {}", r.region.w, r.region.h),
+        egui::FontId::proportional(11.0),
+        MUTED,
+    );
+    let cancel = Rect::from_center_size(Pos2::new(full.max.x - 28.0, cy), Vec2::splat(34.0));
+    if button(ui, cancel, Icon::Close, "Cancel", false).clicked() {
+        Action::Cancel
+    } else if mic_resp.clicked() {
+        Action::ToggleMic
+    } else if sys_resp.clicked() {
+        Action::ToggleSystem
+    } else if resp.clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        Action::Start
+    } else {
+        Action::None
+    }
+}
+
+fn toggle_button(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    icon: Icon,
+    label: &str,
+    tip: &str,
+    on: bool,
+) -> egui::Response {
+    let resp = ui.interact(rect, ui.scope_id().with(("rec-tog", tip)), Sense::click());
+    let p = ui.painter();
+    let hovered = resp.hovered();
+    let (fill, stroke, fg) = if on {
+        (
+            if hovered { SURFACE3 } else { theme::SELECTED_BG },
+            theme::SELECTED_BORDER,
+            TEXT,
+        )
+    } else {
+        (if hovered { SURFACE3 } else { SURFACE2 }, BORDER, MUTED)
+    };
+    p.rect_filled(rect, 6.0, fill);
+    p.rect_stroke(
+        rect,
+        6.0,
+        Stroke::new(1.0, stroke),
+        egui::StrokeKind::Inside,
+    );
+    let ir = Rect::from_center_size(
+        Pos2::new(rect.min.x + 17.0, rect.center().y),
+        Vec2::splat(15.0),
+    );
+    icons::paint(p, icon, ir, fg);
+    if !on {
+        p.line_segment([ir.left_bottom(), ir.right_top()], Stroke::new(1.6, MUTED));
+    }
+    p.text(
+        Pos2::new(ir.max.x + 6.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(12.0),
+        fg,
+    );
+    let state = if on { "on" } else { "off" };
+    resp.on_hover_text(format!("{tip}: {state}"))
 }
 
 fn button(ui: &mut egui::Ui, rect: Rect, icon: Icon, tip: &str, danger: bool) -> egui::Response {
