@@ -3,7 +3,7 @@
 use crate::selection::{self, Gesture};
 use crate::{Tool, UiApp};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// Pointer drags shorter than this (image pixels) are clicks, not boxes.
 const CLICK_SLOP: f32 = 6.0;
@@ -282,13 +282,6 @@ pub(crate) fn end_edit(app: &mut UiApp) {
     app.selected = None;
 }
 
-/// Select what a drawing command just made.
-fn select_new(app: &mut UiApp, made: Option<Value>) {
-    if let Some(id) = made.and_then(|v| v["id"].as_u64()) {
-        app.selected = Some(id);
-    }
-}
-
 fn finish_drag(app: &mut UiApp, a: Pos2, b: Pos2) {
     let style = json!({"stroke": app.stroke_hex(), "width": app.width});
     let rect = {
@@ -296,7 +289,7 @@ fn finish_drag(app: &mut UiApp, a: Pos2, b: Pos2) {
         json!([r.min.x, r.min.y, r.width(), r.height()])
     };
     let moved = (b - a).length() > 2.0;
-    let made = match app.tool {
+    let _ = match app.tool {
         Tool::Arrow if moved => app.run(
             "editor.arrow.add",
             json!({"from": [a.x, a.y], "to": [b.x, b.y], "style": style}),
@@ -354,7 +347,7 @@ fn finish_drag(app: &mut UiApp, a: Pos2, b: Pos2) {
         }
         _ => None,
     };
-    select_new(app, made);
+    // Newly drawn shapes stay deselected so users can draw continuously without clicking away.
     app.pen.clear();
 }
 

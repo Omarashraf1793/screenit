@@ -8,8 +8,8 @@
 use crate::icons::{self, Icon};
 use crate::trim_ffmpeg::{
     CutRange, ExportJob, ExportMode, ExportRequest, ExportUpdate, FfmpegInfo, FfmpegSource,
-    default_trimmed_path, extract_frame_png, find_ffmpeg, find_ffprobe, is_same_file,
-    kept_duration_ms, merge_cuts, start_export,
+    cut_seam_positions, default_trimmed_path, extract_frame_png, find_ffmpeg, find_ffprobe,
+    is_same_file, kept_duration_ms, kept_to_source, merge_cuts, source_to_kept, start_export,
 };
 use crate::video_worker::{PREVIEW_DRAG_MAX_W, PREVIEW_MAX_W, VideoWorker, WorkerMsg};
 use crate::{UiApp, ask_save_path, theme};
@@ -182,7 +182,10 @@ impl VideoEditor {
 
         let p = PathBuf::from(path);
         worker.request_probe(self.job_id, p.clone(), ctx);
-        worker.request_seek(self.job_id, p, 0, PREVIEW_MAX_W, ctx);
+        // Fast 854px first frame immediately so editing starts without waiting on a full-res seek.
+        self.requested_hi_res = false;
+        self.pending_hi_res = true;
+        worker.request_seek(self.job_id, p, 0, PREVIEW_DRAG_MAX_W, ctx);
         if known_duration_ms.is_some_and(|d| d > 1) {
             self.thumbs_requested = true;
             worker.request_filmstrip(
@@ -276,6 +279,17 @@ impl VideoEditor {
                     ));
                 }
             }
+            WorkerMsg::ThumbBatch { job_id, images } if job_id == self.job_id => {
+                for (index, image) in images {
+                    if let Some(slot) = self.filmstrip.get_mut(index) {
+                        *slot = Some(ctx.load_texture(
+                            format!("filmstrip-{job_id}-{index}"),
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -323,8 +337,9 @@ impl VideoEditor {
             return;
         }
         self.push_undo();
+        let kept_pos = source_to_kept(self.sel_start_ms, &self.cuts, self.duration_ms);
         self.cuts = merge_cuts(&next, self.duration_ms);
-        self.pos_ms = self.sel_start_ms.min(self.duration_ms.saturating_sub(1));
+        self.pos_ms = kept_to_source(kept_pos, &self.cuts, self.duration_ms);
         self.snap_handles_to_playhead();
         self.message = None;
     }
@@ -443,17 +458,22 @@ fn tick_step_ms(duration_ms: u64) -> u64 {
     120_000
 }
 
-fn paint_filmstrip(p: &egui::Painter, track: Rect, ed: &VideoEditor) {
+fn paint_filmstrip(p: &egui::Painter, track: Rect, ed: &VideoEditor, kept_len: u64) {
     p.rect_filled(track, 6.0, theme::BG);
     let n = ed.filmstrip.len().max(1);
     let cell_w = track.width() / n as f32;
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-    for (i, tex_opt) in ed.filmstrip.iter().enumerate() {
+    let src_dur = ed.duration_ms.max(1);
+    for i in 0..n {
         let cell = Rect::from_min_size(
             Pos2::new(track.min.x + i as f32 * cell_w, track.min.y),
             Vec2::new(cell_w, track.height()),
         );
-        if let Some(tex) = tex_opt {
+        // Map each kept-timeline cell back to its source thumbnail so cut sections vanish at once.
+        let kept_ms = kept_len.saturating_mul(i as u64 * 2 + 1) / (n as u64 * 2);
+        let src_ms = kept_to_source(kept_ms, &ed.cuts, src_dur);
+        let src_idx = ((src_ms.saturating_mul(n as u64)) / src_dur).min((n - 1) as u64) as usize;
+        if let Some(Some(tex)) = ed.filmstrip.get(src_idx) {
             p.image(tex.id(), cell.shrink(0.5), uv, Color32::WHITE);
         } else {
             let tint = if i % 2 == 0 {
@@ -472,58 +492,48 @@ fn paint_filmstrip(p: &egui::Painter, track: Rect, ed: &VideoEditor) {
     );
 }
 
-fn paint_cuts(
+fn paint_cut_seams(
     p: &egui::Painter,
     track: Rect,
     ed: &VideoEditor,
+    kept_len: u64,
     hover: Option<Pos2>,
 ) -> Option<usize> {
-    let dur = ed.duration_ms.max(1) as f32;
-    let x_for = |ms: u64| track.min.x + (ms.min(ed.duration_ms) as f32 / dur) * track.width();
+    let dur = kept_len.max(1) as f32;
+    let x_for = |ms: u64| track.min.x + (ms.min(kept_len) as f32 / dur) * track.width();
     let mut hovered_cut = None;
-    for (i, c) in ed.cuts.iter().enumerate() {
-        let x0 = x_for(c.start_ms);
-        let x1 = x_for(c.end_ms).max(x0 + 3.0);
-        let r = Rect::from_min_max(
-            Pos2::new(x0, track.min.y + 1.0),
-            Pos2::new(x1, track.max.y - 1.0),
+    for (i, seam_ms) in cut_seam_positions(&ed.cuts, ed.duration_ms) {
+        let sx = x_for(seam_ms);
+        let hit = Rect::from_min_max(
+            Pos2::new(sx - 6.0, track.min.y - 2.0),
+            Pos2::new(sx + 6.0, track.max.y + 2.0),
         );
-        let is_hover = hover.is_some_and(|hp| r.contains(hp));
+        let is_hover = hover.is_some_and(|hp| hit.contains(hp));
         if is_hover {
             hovered_cut = Some(i);
         }
         let col = if is_hover {
-            theme::DANGER_HOVER.gamma_multiply(0.82)
+            theme::DANGER_HOVER
         } else {
-            theme::DANGER.gamma_multiply(0.70)
+            Color32::from_rgb(0xFF, 0x6B, 0x63)
         };
-        p.rect_filled(r, 3.0, col);
-        if r.width() >= 38.0 {
-            p.text(
-                r.center(),
-                egui::Align2::CENTER_CENTER,
-                "CUT",
-                egui::FontId::proportional(10.5),
-                Color32::from_white_alpha(230),
-            );
-        }
         p.line_segment(
-            [Pos2::new(x0, track.min.y), Pos2::new(x0, track.max.y)],
-            Stroke::new(1.5, theme::TEXT.gamma_multiply(0.85)),
+            [Pos2::new(sx, track.min.y), Pos2::new(sx, track.max.y)],
+            Stroke::new(if is_hover { 3.5 } else { 2.5 }, col),
         );
-        p.line_segment(
-            [Pos2::new(x1, track.min.y), Pos2::new(x1, track.max.y)],
-            Stroke::new(1.5, theme::TEXT.gamma_multiply(0.85)),
-        );
+        let dot = Rect::from_center_size(Pos2::new(sx, track.min.y + 4.0), Vec2::new(8.0, 8.0));
+        p.rect_filled(dot, 2.0, col);
     }
     hovered_cut
 }
 
-fn hit_zones(track: Rect, ed: &VideoEditor) -> (Rect, Rect, f32, f32) {
-    let dur = ed.duration_ms.max(1) as f32;
-    let x_for = |ms: u64| track.min.x + (ms.min(ed.duration_ms) as f32 / dur) * track.width();
-    let sx = x_for(ed.sel_start_ms);
-    let ex = x_for(ed.sel_end_ms);
+fn hit_zones(track: Rect, ed: &VideoEditor, kept_len: u64) -> (Rect, Rect, f32, f32) {
+    let dur = kept_len.max(1) as f32;
+    let x_for = |ms: u64| track.min.x + (ms.min(kept_len) as f32 / dur) * track.width();
+    let ks = source_to_kept(ed.sel_start_ms, &ed.cuts, ed.duration_ms);
+    let ke = source_to_kept(ed.sel_end_ms, &ed.cuts, ed.duration_ms);
+    let sx = x_for(ks);
+    let ex = x_for(ke);
     let pad_y = 8.0;
     let start_zone = Rect::from_min_max(
         Pos2::new(sx - HANDLE_W - 10.0, track.min.y - pad_y),
@@ -536,13 +546,14 @@ fn hit_zones(track: Rect, ed: &VideoEditor) -> (Rect, Rect, f32, f32) {
     (start_zone, end_zone, sx, ex)
 }
 
-fn pick_drag_mode(origin: Pos2, track: Rect, ed: &VideoEditor) -> DragMode {
-    let dur = ed.duration_ms.max(1) as f32;
-    let px = track.min.x + (ed.pos_ms.min(ed.duration_ms) as f32 / dur) * track.width();
+fn pick_drag_mode(origin: Pos2, track: Rect, ed: &VideoEditor, kept_len: u64) -> DragMode {
+    let dur = kept_len.max(1) as f32;
+    let kp = source_to_kept(ed.pos_ms, &ed.cuts, ed.duration_ms);
+    let px = track.min.x + (kp.min(kept_len) as f32 / dur) * track.width();
     if origin.y < track.min.y + 2.0 && (origin.x - px).abs() <= 14.0 {
         return DragMode::Playhead;
     }
-    let (start_zone, end_zone, sx, _) = hit_zones(track, ed);
+    let (start_zone, end_zone, sx, _) = hit_zones(track, ed, kept_len);
     if !ed.has_selection() {
         if origin.x < sx && start_zone.contains(origin) {
             return DragMode::StartHandle;
@@ -581,14 +592,23 @@ fn paint_grip_tab(p: &egui::Painter, tab: Rect, color: Color32, active: bool) {
     }
 }
 
-fn paint_handles(p: &egui::Painter, track: Rect, ed: &VideoEditor, hover: Option<Pos2>) {
-    let dur = ed.duration_ms.max(1) as f32;
-    let x_for = |ms: u64| track.min.x + (ms.min(ed.duration_ms) as f32 / dur) * track.width();
-    let sx = x_for(ed.sel_start_ms);
-    let ex = x_for(ed.sel_end_ms);
-    let px = x_for(ed.pos_ms);
+fn paint_handles(
+    p: &egui::Painter,
+    track: Rect,
+    ed: &VideoEditor,
+    kept_len: u64,
+    hover: Option<Pos2>,
+) {
+    let dur = kept_len.max(1) as f32;
+    let x_for = |ms: u64| track.min.x + (ms.min(kept_len) as f32 / dur) * track.width();
+    let ks = source_to_kept(ed.sel_start_ms, &ed.cuts, ed.duration_ms);
+    let ke = source_to_kept(ed.sel_end_ms, &ed.cuts, ed.duration_ms);
+    let kp = source_to_kept(ed.pos_ms, &ed.cuts, ed.duration_ms);
+    let sx = x_for(ks);
+    let ex = x_for(ke);
+    let px = x_for(kp);
 
-    if ed.has_selection() {
+    if ed.has_selection() && ke > ks {
         let sel = Rect::from_min_max(
             Pos2::new(sx, track.min.y + 1.0),
             Pos2::new(ex, track.max.y - 1.0),
@@ -608,7 +628,7 @@ fn paint_handles(p: &egui::Painter, track: Rect, ed: &VideoEditor, hover: Option
             ],
             Stroke::new(2.0, theme::SELECTED_BORDER),
         );
-        let span = ed.sel_end_ms.saturating_sub(ed.sel_start_ms);
+        let span = ke.saturating_sub(ks);
         if sel.width() >= 54.0 {
             p.text(
                 sel.center(),
@@ -631,7 +651,7 @@ fn paint_handles(p: &egui::Painter, track: Rect, ed: &VideoEditor, hover: Option
     let cap = Rect::from_center_size(Pos2::new(px, track.min.y - 9.0), Vec2::new(12.0, 9.0));
     p.rect_filled(cap, 3.0, Color32::WHITE);
 
-    let hover_mode = hover.map(|hp| pick_drag_mode(hp, track, ed));
+    let hover_mode = hover.map(|hp| pick_drag_mode(hp, track, ed, kept_len));
     let start_active = ed.drag_mode == Some(DragMode::StartHandle)
         || (ed.drag_mode.is_none() && hover_mode == Some(DragMode::StartHandle));
     let end_active = ed.drag_mode == Some(DragMode::EndHandle)
@@ -677,6 +697,7 @@ struct TimelineOutcome {
 fn apply_timeline_input(
     resp: &egui::Response,
     ed: &mut VideoEditor,
+    kept_len: u64,
     track: Rect,
     hover: Option<Pos2>,
     hovered_cut: Option<usize>,
@@ -686,13 +707,14 @@ fn apply_timeline_input(
         drag_ended: false,
         restore_cut: None,
     };
-    let dur = ed.duration_ms.max(1) as f32;
+    let dur = kept_len.max(1) as f32;
     let ms_for = |x: f32| {
         let f = ((x - track.min.x) / track.width().max(1.0)).clamp(0.0, 1.0);
-        (f * dur).round() as u64
+        let k_ms = (f * dur).round() as u64;
+        kept_to_source(k_ms, &ed.cuts, ed.duration_ms)
     };
     let (pressed, down, released, press_origin, latest_pos) = ui_input_ptr(&resp.ctx);
-    let hover_mode = hover.map(|hp| pick_drag_mode(hp, track, ed));
+    let hover_mode = hover.map(|hp| pick_drag_mode(hp, track, ed, kept_len));
     let on_handle = matches!(
         hover_mode,
         Some(DragMode::StartHandle | DragMode::EndHandle)
@@ -712,7 +734,7 @@ fn apply_timeline_input(
             .expand2(Vec2::new(HANDLE_W + 12.0, 22.0))
             .contains(origin)
     {
-        let mode = pick_drag_mode(origin, track, ed);
+        let mode = pick_drag_mode(origin, track, ed, kept_len);
         let click_on_cut =
             hovered_cut.is_some() && !matches!(mode, DragMode::StartHandle | DragMode::EndHandle);
         if !click_on_cut {
@@ -748,7 +770,7 @@ fn apply_timeline_input(
         .and_then(|idx| ed.cuts.get(idx))
         .map(|c| {
             let dur_s = fmt_span(c.end_ms.saturating_sub(c.start_ms));
-            format!("Cut ({dur_s}) — click to restore")
+            format!("Cut removed ({dur_s}) — click seam to restore")
         });
     (out, tip)
 }
@@ -795,12 +817,13 @@ fn draw_snagit_timeline(ui: &mut egui::Ui, ed: &mut VideoEditor) -> TimelineOutc
         Pos2::new(rect.min.x + HANDLE_W + 2.0, rect.min.y + 22.0),
         Pos2::new(rect.max.x - HANDLE_W - 2.0, rect.max.y - 6.0),
     );
-    let dur = ed.duration_ms.max(1) as f32;
-    let x_for = |ms: u64| track.min.x + (ms.min(ed.duration_ms) as f32 / dur) * track.width();
+    let kept_len = kept_duration_ms(&ed.cuts, ed.duration_ms).max(1);
+    let dur = kept_len as f32;
+    let x_for = |ms: u64| track.min.x + (ms.min(kept_len) as f32 / dur) * track.width();
     let p = ui.painter();
-    let step = tick_step_ms(ed.duration_ms);
+    let step = tick_step_ms(kept_len);
     let mut t = 0u64;
-    while t <= ed.duration_ms {
+    while t <= kept_len {
         let tx = x_for(t);
         p.line_segment(
             [Pos2::new(tx, track.min.y - 4.0), Pos2::new(tx, track.min.y)],
@@ -820,10 +843,10 @@ fn draw_snagit_timeline(ui: &mut egui::Ui, ed: &mut VideoEditor) -> TimelineOutc
     }
 
     let hover = resp.hover_pos();
-    paint_filmstrip(p, track, ed);
-    let hovered_cut = paint_cuts(p, track, ed, hover);
-    paint_handles(p, track, ed, hover);
-    let (out, tip) = apply_timeline_input(&resp, ed, track, hover, hovered_cut);
+    paint_filmstrip(p, track, ed, kept_len);
+    let hovered_cut = paint_cut_seams(p, track, ed, kept_len, hover);
+    paint_handles(p, track, ed, kept_len, hover);
+    let (out, tip) = apply_timeline_input(&resp, ed, kept_len, track, hover, hovered_cut);
     if let Some(text) = tip {
         resp.on_hover_text(text);
     }
@@ -1020,15 +1043,22 @@ impl UiApp {
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if self.video_editor.has_selection() {
-                        let span = self
-                            .video_editor
-                            .sel_end_ms
-                            .saturating_sub(self.video_editor.sel_start_ms);
+                        let ks = source_to_kept(
+                            self.video_editor.sel_start_ms,
+                            &self.video_editor.cuts,
+                            self.video_editor.duration_ms,
+                        );
+                        let ke = source_to_kept(
+                            self.video_editor.sel_end_ms,
+                            &self.video_editor.cuts,
+                            self.video_editor.duration_ms,
+                        );
+                        let span = ke.saturating_sub(ks);
                         ui.label(
                             egui::RichText::new(format!(
                                 "Selected: {} – {}  ({})",
-                                fmt_time(self.video_editor.sel_start_ms),
-                                fmt_time(self.video_editor.sel_end_ms),
+                                fmt_time(ks),
+                                fmt_time(ke),
                                 fmt_span(span)
                             ))
                             .monospace()
@@ -1147,7 +1177,11 @@ impl UiApp {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if theme::icon_button(ui, Icon::Back, "Go to start", false, 28.0).clicked() {
-                self.video_editor.pos_ms = 0;
+                self.video_editor.pos_ms = kept_to_source(
+                    0,
+                    &self.video_editor.cuts,
+                    self.video_editor.duration_ms,
+                );
                 self.video_editor.snap_handles_to_playhead();
                 self.video_editor.playing = false;
                 pause = true;
@@ -1169,6 +1203,11 @@ impl UiApp {
                 }
             }
             let kept = kept_duration_ms(&self.video_editor.cuts, self.video_editor.duration_ms);
+            let kept_pos = source_to_kept(
+                self.video_editor.pos_ms,
+                &self.video_editor.cuts,
+                self.video_editor.duration_ms,
+            );
             let time_text = if self.video_editor.cuts.is_empty() {
                 format!(
                     "{} / {}",
@@ -1177,10 +1216,10 @@ impl UiApp {
                 )
             } else {
                 format!(
-                    "{} / {}  ·  Kept {}",
-                    fmt_time(self.video_editor.pos_ms),
-                    fmt_time(self.video_editor.duration_ms),
-                    fmt_time(kept)
+                    "{} / {}  ·  Orig {}",
+                    fmt_time(kept_pos),
+                    fmt_time(kept),
+                    fmt_time(self.video_editor.duration_ms)
                 )
             };
             ui.label(
@@ -1338,7 +1377,13 @@ impl UiApp {
         if !self.video_editor.is_open() {
             return;
         }
-        let default_name = format!("frame-{}ms.png", self.video_editor.pos_ms);
+        let total_s = self.video_editor.pos_ms / 1000;
+        let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+        let default_name = format!(
+            "{stamp}_frame_{:02}-{:02}.png",
+            total_s / 60,
+            total_s % 60
+        );
         let Some(out) = ask_save_path("Export video frame", &default_name, &[("PNG", "*.png")])
         else {
             return;

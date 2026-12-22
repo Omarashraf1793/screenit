@@ -141,7 +141,6 @@ pub(crate) enum UnsavedAction {
 
 const COMPACT_SIZE: [f32; 2] = [590.0, 316.0];
 const EDITOR_SIZE: [f32; 2] = [1280.0, 820.0];
-const TUTORIAL_SIZE: [f32; 2] = [960.0, 760.0];
 
 /// Every workspace view (editor, library, tutorial, settings, about) can stay resized and
 /// maximized so opening Settings from a fullscreen/maximized editor never shrinks the window.
@@ -307,7 +306,7 @@ impl UiApp {
             tex_rev: 0,
             tool: Tool::Arrow,
             stroke: egui::Color32::from_rgb(230, 30, 30),
-            width: 3.0,
+            width: 10.0,
             zoom: 1.0,
             status: screenit_i18n::t("status.ready"),
             drag: None,
@@ -433,47 +432,25 @@ impl UiApp {
         self.apply_view_size(ctx);
     }
 
-    /// The scale nudge leaves a far-off size alone, so a view change sets its size outright:
-    /// fixed views get their own size back, the library opens maximized, the editor opens large.
+    /// Keep one consistent window size across every workspace view (Editor, Library, Settings,
+    /// Tutorial, About). Switching between them never shrinks, grows, or force-maximizes.
     fn size_for_new_view(&mut self, view: View, was_grow: bool) {
         let zoomed = screenit_platform::window::is_maximized();
+        self.max_goal = 0;
         if view_can_grow(view) {
             self.view_goal = None;
-            if was_grow && view != View::Library {
+            if was_grow {
                 return;
             }
-            match view {
-                View::Library => {
-                    screenit_platform::window::set_main_maximized(true);
-                    self.max_goal = 90;
-                }
-                View::Editor => {
-                    let [w, h] = EDITOR_SIZE;
-                    let (w, h) = screenit_platform::window::fit_points(w, h);
-                    let _ = screenit_platform::window::set_client_size(w, h);
-                }
-                View::Settings => {
-                    let (w, h) = screenit_platform::window::fit_points(1040.0, 720.0);
-                    let _ = screenit_platform::window::set_client_size(w, h);
-                }
-                View::About => {
-                    let (w, h) = screenit_platform::window::fit_points(760.0, 580.0);
-                    let _ = screenit_platform::window::set_client_size(w, h);
-                }
-                _ => {}
-            }
+            let [w, h] = EDITOR_SIZE;
+            let (w, h) = screenit_platform::window::fit_points(w, h);
+            let _ = screenit_platform::window::set_client_size(w, h);
             return;
         }
-        self.max_goal = 0;
         if zoomed {
             screenit_platform::window::set_main_maximized(false);
         }
-        let [w, h] = match view {
-            View::Settings => [960.0, 660.0],
-            View::About => [720.0, 560.0],
-            _ => COMPACT_SIZE,
-        };
-        let (w, h) = screenit_platform::window::fit_points(w, h);
+        let (w, h) = screenit_platform::window::fit_points(COMPACT_SIZE[0], COMPACT_SIZE[1]);
         // Un-maximizing is asynchronous and restores the old size, so keep setting this one.
         self.view_goal = Some((w, h, 90));
         let _ = screenit_platform::window::set_client_size(w, h);
@@ -504,19 +481,11 @@ impl UiApp {
     }
 
     fn apply_view_size(&self, _ctx: &egui::Context) -> bool {
-        let [w, h] = match self.view {
-            View::Compact => COMPACT_SIZE,
-            View::Settings => [960.0, 660.0],
-            View::About => [720.0, 560.0],
-            View::Tutorial => TUTORIAL_SIZE,
-            View::Editor | View::Library => EDITOR_SIZE,
+        let [w, h] = if self.view == View::Compact {
+            COMPACT_SIZE
+        } else {
+            EDITOR_SIZE
         };
-        // The tutorial form is taller than many laptop screens at 150% scaling. Open it
-        // already fitted, and leave a maximized window alone.
-        if self.view == View::Tutorial && !screenit_platform::window::is_maximized() {
-            let (w, h) = screenit_platform::window::fit_points(w, h);
-            let _ = screenit_platform::window::set_client_size(w, h);
-        }
         // Sized from the window DPI. On a 125% display the point size was applied as
         // raw pixels and the last capture-bar buttons were clipped.
         screenit_platform::window::nudge_if_unscaled(w, h)
@@ -868,9 +837,6 @@ impl UiApp {
                     }
                 }
                 UiEvent::Show => {
-                    if self.view == View::Compact && self.session.doc.is_some() {
-                        self.enter_view(ctx, View::Editor);
-                    }
                     self.restore_window(ctx);
                 }
                 UiEvent::Control(line, reply) => {
@@ -1051,11 +1017,8 @@ pub(crate) fn ask_save_path(
 pub(crate) fn default_output(ext: &str) -> String {
     let dir = screenit_platform::shell::output_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    dir.join(format!("capture-{stamp}.{ext}"))
+    let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+    dir.join(format!("{stamp}.{ext}"))
         .to_string_lossy()
         .into_owned()
 }
@@ -1084,6 +1047,8 @@ impl eframe::App for UiApp {
             if self.video_editor.has_unsaved_edits() {
                 self.unsaved_action = Some(UnsavedAction::HideToTray);
             } else {
+                // Closing the app always resets to the main Capture Window on next open.
+                self.enter_view(ctx, View::Compact);
                 self.send_to_tray();
             }
         } else if iconic
@@ -1300,7 +1265,10 @@ impl UiApp {
 
     fn run_unsaved_action(&mut self, action: UnsavedAction, ctx: &egui::Context) {
         match action {
-            UnsavedAction::HideToTray => self.send_to_tray(),
+            UnsavedAction::HideToTray => {
+                self.enter_view(ctx, View::Compact);
+                self.send_to_tray();
+            }
             UnsavedAction::QuitApp => self.quit = true,
             UnsavedAction::CloseVideo => self.video_editor.close(&mut self.session),
             UnsavedAction::OpenEntry(id, entries) => {

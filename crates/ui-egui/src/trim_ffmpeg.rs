@@ -201,6 +201,50 @@ pub(crate) fn kept_duration_ms(cuts: &[CutRange], duration_ms: u64) -> u64 {
         .sum()
 }
 
+/// Map a timestamp inside the collapsed kept timeline (`0..kept_duration_ms`) back to source ms.
+pub(crate) fn kept_to_source(kept_ms: u64, cuts: &[CutRange], duration_ms: u64) -> u64 {
+    let segs = kept_segments(cuts, duration_ms);
+    if segs.is_empty() {
+        return 0;
+    }
+    let mut rem = kept_ms;
+    for s in &segs {
+        let len = s.end_ms.saturating_sub(s.start_ms);
+        if rem < len {
+            return s.start_ms.saturating_add(rem);
+        }
+        rem = rem.saturating_sub(len);
+    }
+    segs.last()
+        .map(|s| s.end_ms.saturating_sub(1))
+        .unwrap_or(0)
+}
+
+/// Map a source timestamp (`0..duration_ms`) onto the collapsed kept timeline.
+pub(crate) fn source_to_kept(src_ms: u64, cuts: &[CutRange], duration_ms: u64) -> u64 {
+    let mut acc = 0u64;
+    for s in kept_segments(cuts, duration_ms) {
+        if src_ms < s.start_ms {
+            return acc;
+        }
+        if src_ms <= s.end_ms {
+            return acc.saturating_add(src_ms.saturating_sub(s.start_ms));
+        }
+        acc = acc.saturating_add(s.end_ms.saturating_sub(s.start_ms));
+    }
+    acc
+}
+
+/// Splice positions in kept-time for every merged cut so removed sections show as crisp seams.
+pub(crate) fn cut_seam_positions(cuts: &[CutRange], duration_ms: u64) -> Vec<(usize, u64)> {
+    let merged = merge_cuts(cuts, duration_ms);
+    merged
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (i, source_to_kept(c.start_ms, &merged, duration_ms)))
+        .collect()
+}
+
 pub(crate) fn default_trimmed_path(src: &Path) -> PathBuf {
     let dir = src.parent().unwrap_or_else(|| Path::new("."));
     let stem = src
@@ -357,6 +401,52 @@ pub(crate) fn extract_frame_png(
         });
     }
     screenit_codecs::decode(&out.stdout).map_err(|e| format!("Failed to decode frame: {e}"))
+}
+
+/// Extract up to `count` evenly spaced filmstrip thumbnails in ONE single `ffmpeg` pass
+/// (far faster than spawning `count` separate subprocesses/seeks right after recording stops).
+pub(crate) fn extract_filmstrip_batch(
+    ffmpeg: &Path,
+    video: &Path,
+    duration_ms: u64,
+    count: usize,
+    thumb_w: u32,
+) -> Result<Vec<(usize, Raster)>, String> {
+    let count = count.clamp(1, 24);
+    let dur_s = (duration_ms.max(200) as f64) / 1000.0;
+    let fps = ((count as f64) / dur_s).clamp(0.05, 30.0);
+    let dir_path = std::env::temp_dir().join(format!("screenit-thumbs-{}", unique_stamp()));
+    std::fs::create_dir_all(&dir_path).map_err(|e| format!("Failed to create temp dir: {e}"))?;
+    let _guard = TempDir(dir_path.clone());
+    let pattern = dir_path.join("f_%02d.jpg");
+    let vf = format!("fps={fps:.4},scale='min({thumb_w},iw)':-2");
+    let status = command_no_window(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(video)
+        .args(["-vf", &vf, "-q:v", "6", "-frames:v"])
+        .arg(count.to_string())
+        .arg(&pattern)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("Failed to start ffmpeg: {e}"))?;
+    if !status.success() {
+        return Err("ffmpeg batch filmstrip failed".to_string());
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let p = dir_path.join(format!("f_{:02}.jpg", i + 1));
+        if let Ok(bytes) = std::fs::read(&p)
+            && let Ok(raster) = screenit_codecs::decode(&bytes)
+        {
+            out.push((i, raster));
+        }
+    }
+    if out.is_empty() {
+        return Err("ffmpeg produced no filmstrip frames".to_string());
+    }
+    Ok(out)
 }
 
 /// Downscale `src` so its width does not exceed `max_w`, preserving aspect ratio.
@@ -753,5 +843,20 @@ mod tests {
         );
         assert!(multi.contains("concat=n=2:v=1:a=0[outv]"));
         assert!(!multi.contains("[0:a]"));
+    }
+
+    #[test]
+    fn kept_and_source_timeline_mapping_collapses_cuts() {
+        let cuts = [CutRange {
+            start_ms: 2_000,
+            end_ms: 5_000,
+        }];
+        assert_eq!(kept_duration_ms(&cuts, 10_000), 7_000);
+        assert_eq!(kept_to_source(1_500, &cuts, 10_000), 1_500);
+        assert_eq!(kept_to_source(2_000, &cuts, 10_000), 5_000);
+        assert_eq!(source_to_kept(1_500, &cuts, 10_000), 1_500);
+        assert_eq!(source_to_kept(3_000, &cuts, 10_000), 2_000);
+        assert_eq!(source_to_kept(6_000, &cuts, 10_000), 3_000);
+        assert_eq!(cut_seam_positions(&cuts, 10_000), vec![(0, 2_000)]);
     }
 }

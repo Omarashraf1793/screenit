@@ -1,7 +1,9 @@
 //! Single background video worker so scrubbing, filmstrip thumbnails, probing and library
 //! previews never block the UI thread or flood the GPU with full-resolution uploads.
 
-use crate::trim_ffmpeg::{extract_frame_png, probe_with_ffprobe, resize_max_width};
+use crate::trim_ffmpeg::{
+    extract_filmstrip_batch, extract_frame_png, probe_with_ffprobe, resize_max_width,
+};
 use eframe::egui;
 use screenit_raster::Raster;
 use screenit_record::VideoReader;
@@ -44,6 +46,14 @@ struct ThumbTask {
     ms: u64,
 }
 
+#[derive(Clone)]
+struct BatchFilmstripReq {
+    job_id: u64,
+    path: PathBuf,
+    duration_ms: u64,
+    count: usize,
+}
+
 #[derive(Default)]
 struct SharedState {
     shutdown: bool,
@@ -53,6 +63,7 @@ struct SharedState {
     ctx: Option<egui::Context>,
     seek: Option<SeekReq>,
     probe: Option<ProbeReq>,
+    filmstrip_batch: Option<BatchFilmstripReq>,
     thumbs: VecDeque<ThumbTask>,
     lib_thumbs: VecDeque<LibThumbReq>,
 }
@@ -72,6 +83,10 @@ pub(crate) enum WorkerMsg {
         job_id: u64,
         index: usize,
         image: egui::ColorImage,
+    },
+    ThumbBatch {
+        job_id: u64,
+        images: Vec<(usize, egui::ColorImage)>,
     },
     LibThumb {
         id: u64,
@@ -124,6 +139,7 @@ impl VideoWorker {
         if let Ok(mut st) = self.shared.0.lock() {
             st.ctx = Some(ctx.clone());
             st.probe = Some(ProbeReq { job_id, path });
+            st.filmstrip_batch = None;
             st.thumbs.clear();
             self.shared.1.notify_one();
         }
@@ -159,23 +175,28 @@ impl VideoWorker {
         ctx: &egui::Context,
     ) {
         let count = count.clamp(1, 24);
-        let mut tasks = VecDeque::with_capacity(count);
-        for i in 0..count {
-            let ms = if count == 1 {
-                0
-            } else {
-                duration_ms.saturating_mul(i as u64) / (count as u64)
-            };
-            tasks.push_back(ThumbTask {
-                job_id,
-                path: path.clone(),
-                index: i,
-                ms,
-            });
-        }
         if let Ok(mut st) = self.shared.0.lock() {
             st.ctx = Some(ctx.clone());
-            st.thumbs = tasks;
+            st.thumbs.clear();
+            if st.ffmpeg.is_some() {
+                st.filmstrip_batch = Some(BatchFilmstripReq {
+                    job_id,
+                    path,
+                    duration_ms,
+                    count,
+                });
+            } else {
+                st.filmstrip_batch = None;
+                for i in 0..count {
+                    let ms = duration_ms.saturating_mul(i as u64) / (count as u64);
+                    st.thumbs.push_back(ThumbTask {
+                        job_id,
+                        path: path.clone(),
+                        index: i,
+                        ms,
+                    });
+                }
+            }
             self.shared.1.notify_one();
         }
     }
@@ -203,6 +224,7 @@ impl Drop for VideoWorker {
     fn drop(&mut self) {
         if let Ok(mut st) = self.shared.0.lock() {
             st.shutdown = true;
+            st.filmstrip_batch = None;
             st.thumbs.clear();
             st.lib_thumbs.clear();
             self.shared.1.notify_all();
@@ -214,6 +236,7 @@ enum NextJob {
     Shutdown,
     Probe(ProbeReq),
     Seek(SeekReq),
+    BatchFilmstrip(BatchFilmstripReq),
     Thumb(ThumbTask),
     LibThumb(LibThumbReq),
 }
@@ -231,11 +254,13 @@ fn next_job(shared: &(Mutex<SharedState>, Condvar)) -> Option<(NextJob, Tools)> 
         if st.shutdown {
             return Some((NextJob::Shutdown, snap_tools(&st)));
         }
-        // Strict priority: probe -> seek (latest-wins) -> filmstrip -> library thumbnails.
+        // Strict priority: probe -> seek (latest-wins) -> batch filmstrip -> single thumb -> lib.
         let job = if let Some(p) = st.probe.take() {
             Some(NextJob::Probe(p))
         } else if let Some(s) = st.seek.take() {
             Some(NextJob::Seek(s))
+        } else if let Some(b) = st.filmstrip_batch.take() {
+            Some(NextJob::BatchFilmstrip(b))
         } else if let Some(t) = st.thumbs.pop_front() {
             Some(NextJob::Thumb(t))
         } else {
@@ -263,6 +288,13 @@ fn worker_loop(shared: Arc<(Mutex<SharedState>, Condvar)>, tx: Sender<WorkerMsg>
             NextJob::Shutdown => break,
             NextJob::Probe(p) => handle_probe(&p, &tools),
             NextJob::Seek(s) => handle_seek(&s, &tools),
+            NextJob::BatchFilmstrip(b) => match handle_batch_filmstrip(&b, &tools) {
+                Some(m) => m,
+                None => {
+                    enqueue_fallback_thumbs(&shared, &b);
+                    continue;
+                }
+            },
             NextJob::Thumb(t) => match handle_thumb(&t, &tools) {
                 Some(m) => m,
                 None => continue,
@@ -334,6 +366,40 @@ fn handle_seek(req: &SeekReq, tools: &Tools) -> WorkerMsg {
         job_id: req.job_id,
         ms: req.ms,
         image,
+    }
+}
+
+fn handle_batch_filmstrip(req: &BatchFilmstripReq, tools: &Tools) -> Option<WorkerMsg> {
+    let ffmpeg = tools.ffmpeg.as_ref()?;
+    let frames = extract_filmstrip_batch(
+        ffmpeg,
+        &req.path,
+        req.duration_ms,
+        req.count,
+        FILMSTRIP_THUMB_W,
+    )
+    .ok()?;
+    let images = frames
+        .into_iter()
+        .map(|(idx, r)| (idx, raster_to_color_image(&r)))
+        .collect();
+    Some(WorkerMsg::ThumbBatch {
+        job_id: req.job_id,
+        images,
+    })
+}
+
+fn enqueue_fallback_thumbs(shared: &(Mutex<SharedState>, Condvar), req: &BatchFilmstripReq) {
+    if let Ok(mut st) = shared.0.lock() {
+        for i in 0..req.count {
+            let ms = req.duration_ms.saturating_mul(i as u64) / (req.count as u64).max(1);
+            st.thumbs.push_back(ThumbTask {
+                job_id: req.job_id,
+                path: req.path.clone(),
+                index: i,
+                ms,
+            });
+        }
     }
 }
 

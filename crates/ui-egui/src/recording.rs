@@ -167,7 +167,7 @@ impl UiApp {
             drag: None,
             collapsed: false,
             opts: self.rec_opts,
-            output: default_output("mp4").replace("capture-", "recording-"),
+            output: default_output("mp4"),
             paused: false,
             elapsed_ms: 0,
             cam_tex: None,
