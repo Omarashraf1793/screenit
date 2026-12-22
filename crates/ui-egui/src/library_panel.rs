@@ -157,7 +157,46 @@ impl UiApp {
                                 self.queue_thumb(e, &ctx);
                                 ui.push_id(id, |ui| {
                                     let resp = self.card(ui, e, id);
-                                    if resp.clicked() {
+                                    let title = e["title"]
+                                        .as_str()
+                                        .unwrap_or("(untitled)")
+                                        .to_string();
+                                    let mut del_clicked = false;
+                                    if ui.rect_contains_pointer(resp.rect) {
+                                        let btn = egui::Rect::from_min_size(
+                                            egui::pos2(
+                                                resp.rect.max.x - 28.0,
+                                                resp.rect.min.y + 8.0,
+                                            ),
+                                            egui::Vec2::splat(22.0),
+                                        );
+                                        let dr = ui.interact(
+                                            btn,
+                                            ui.scope_id().with(("lib-del", id)),
+                                            egui::Sense::click(),
+                                        );
+                                        ui.painter().rect_filled(
+                                            btn,
+                                            4.0,
+                                            if dr.hovered() {
+                                                theme::DANGER
+                                            } else {
+                                                egui::Color32::from_black_alpha(180)
+                                            },
+                                        );
+                                        icons::paint(
+                                            ui.painter(),
+                                            Icon::Trash,
+                                            btn.shrink(5.0),
+                                            egui::Color32::WHITE,
+                                        );
+                                        if dr.on_hover_text("Delete capture").clicked() {
+                                            del_clicked = true;
+                                        }
+                                    }
+                                    if del_clicked {
+                                        self.delete_confirm = Some((id, title.clone()));
+                                    } else if resp.clicked() {
                                         action = Some(("open", id));
                                     }
                                     resp.context_menu(|ui| {
@@ -178,7 +217,7 @@ impl UiApp {
                                         }
                                         if ui
                                             .button(
-                                                egui::RichText::new(screenit_i18n::t("lib.remove"))
+                                                egui::RichText::new("Delete...")
                                                     .color(theme::DANGER_HOVER),
                                             )
                                             .clicked()
@@ -206,16 +245,107 @@ impl UiApp {
                     }
                 }
                 _ => {
-                    self.thumbs.remove(&id);
-                    self.thumb_pending.remove(&id);
-                    self.recent_cache.1 = None;
-                    self.run("library.delete", json!({"id": id}));
+                    let title = entries
+                        .iter()
+                        .find(|e| e["id"].as_u64() == Some(id))
+                        .and_then(|e| e["title"].as_str())
+                        .unwrap_or("capture")
+                        .to_string();
+                    self.delete_confirm = Some((id, title));
                 }
             }
         }
     }
 
+    pub(crate) fn request_delete_current(&mut self) {
+        let target = if self.video_editor.is_open() {
+            Some(self.video_editor.path.clone())
+        } else {
+            self.last_saved
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+        };
+        let Some(target) = target else {
+            self.status = "No saved library item is currently open.".to_string();
+            return;
+        };
+        let entries = self
+            .session
+            .dispatch("library.list", &json!({}))
+            .ok()
+            .and_then(|v| v.get("entries").cloned())
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default();
+        if let Some(e) = entries.iter().find(|e| e["path"].as_str() == Some(&target)) {
+            let id = e["id"].as_u64().unwrap_or(0);
+            let title = e["title"].as_str().unwrap_or("capture").to_string();
+            if id != 0 {
+                self.delete_confirm = Some((id, title));
+                return;
+            }
+        }
+        self.status = "This file is not in the library index.".to_string();
+    }
+
+    pub(crate) fn execute_delete_entry(&mut self, id: u64, delete_file: bool) {
+        let removed_path = self
+            .session
+            .dispatch("library.list", &json!({}))
+            .ok()
+            .and_then(|v| v.get("entries").cloned())
+            .and_then(|v| v.as_array().cloned())
+            .and_then(|list| {
+                list.into_iter()
+                    .find(|e| e["id"].as_u64() == Some(id))
+                    .and_then(|e| e["path"].as_str().map(str::to_string))
+            });
+        self.thumbs.remove(&id);
+        self.thumb_pending.remove(&id);
+        self.recent_cache.1 = None;
+        if self
+            .run(
+                "library.delete",
+                json!({"id": id, "delete_file": delete_file}),
+            )
+            .is_some()
+        {
+            if let Some(p) = removed_path
+                && self.video_editor.is_open()
+                && self.video_editor.path == p
+            {
+                self.video_editor.close(&mut self.session);
+            }
+            self.status = if delete_file {
+                "Capture deleted from disk and library.".to_string()
+            } else {
+                "Capture removed from library list.".to_string()
+            };
+        }
+    }
+
     pub(crate) fn open_library_entry(&mut self, id: u64, entries: &[Value], ctx: &egui::Context) {
+        if self.video_editor.has_unsaved_edits() {
+            let same_video = entries
+                .iter()
+                .find(|e| e["id"].as_u64() == Some(id))
+                .is_some_and(|e| {
+                    e["kind"].as_str() == Some("video")
+                        && e["path"].as_str() == Some(&self.video_editor.path)
+                });
+            if !same_video {
+                self.unsaved_action = Some(crate::UnsavedAction::OpenEntry(id, entries.to_vec()));
+                return;
+            }
+        }
+        self.open_library_entry_now(id, entries, ctx);
+    }
+
+    pub(crate) fn open_library_entry_now(
+        &mut self,
+        id: u64,
+        entries: &[Value],
+        ctx: &egui::Context,
+    ) {
         let Some(e) = entries.iter().find(|e| e["id"].as_u64() == Some(id)) else {
             return;
         };

@@ -50,6 +50,8 @@ pub(crate) struct VideoEditor {
     sel_end_ms: u64,
     drag_mode: Option<DragMode>,
     pub cuts: Vec<CutRange>,
+    saved_cuts: Vec<CutRange>,
+    export_cuts_snapshot: Vec<CutRange>,
     undo_stack: Vec<Vec<CutRange>>,
     redo_stack: Vec<Vec<CutRange>>,
     preview_tex: Option<egui::TextureHandle>,
@@ -84,6 +86,8 @@ impl Default for VideoEditor {
             sel_end_ms: 0,
             drag_mode: None,
             cuts: Vec::new(),
+            saved_cuts: Vec::new(),
+            export_cuts_snapshot: Vec::new(),
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             preview_tex: None,
@@ -118,6 +122,20 @@ impl VideoEditor {
         !self.redo_stack.is_empty()
     }
 
+    pub(crate) fn has_unsaved_edits(&self) -> bool {
+        self.is_open() && !self.cuts.is_empty() && self.cuts != self.saved_cuts
+    }
+
+    pub(crate) fn discard_edits(&mut self) {
+        self.cuts.clear();
+        self.saved_cuts.clear();
+        self.export_cuts_snapshot.clear();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.snap_handles_to_playhead();
+        self.message = None;
+    }
+
     pub(crate) fn open(
         &mut self,
         path: &str,
@@ -150,6 +168,8 @@ impl VideoEditor {
         self.sel_end_ms = 0;
         self.drag_mode = None;
         self.cuts.clear();
+        self.saved_cuts.clear();
+        self.export_cuts_snapshot.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.preview_tex = None;
@@ -185,6 +205,8 @@ impl VideoEditor {
         self.preview_tex = None;
         self.filmstrip = vec![None; FILMSTRIP_COUNT];
         self.cuts.clear();
+        self.saved_cuts.clear();
+        self.export_cuts_snapshot.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.message = None;
@@ -378,8 +400,9 @@ impl VideoEditor {
                 ExportUpdate::Progress(p) => self.progress = p.clamp(0.0, 1.0),
                 ExportUpdate::Done(out) => {
                     self.progress = 1.0;
+                    self.saved_cuts = self.export_cuts_snapshot.clone();
                     self.last_output = Some(out.clone());
-                    self.message = Some((false, format!("Saved to {out}")));
+                    self.message = Some((false, format!("Saved trimmed copy to {out}")));
                     done = true;
                 }
                 ExportUpdate::Failed(err) => {
@@ -668,6 +691,7 @@ fn apply_timeline_input(
         let f = ((x - track.min.x) / track.width().max(1.0)).clamp(0.0, 1.0);
         (f * dur).round() as u64
     };
+    let (pressed, down, released, press_origin, latest_pos) = ui_input_ptr(&resp.ctx);
     let hover_mode = hover.map(|hp| pick_drag_mode(hp, track, ed));
     let on_handle = matches!(
         hover_mode,
@@ -678,49 +702,67 @@ fn apply_timeline_input(
     } else if on_handle {
         resp.ctx.set_cursor_icon(CursorIcon::Grab);
     }
-    if resp.drag_started() {
-        let origin = resp
-            .ctx
-            .input(|i| i.pointer.press_origin())
-            .or(hover)
-            .unwrap_or_else(|| track.center());
-        ed.drag_mode = Some(pick_drag_mode(origin, track, ed));
-        ed.playing = false;
-        out.scrubbed = true;
-    }
-    if resp.dragged()
-        && let Some(pos) = resp.interact_pointer_pos()
+
+    // Drive handle & playhead dragging directly from raw primary pointer state so grip is never
+    // lost if the cursor moves slightly outside the filmstrip or past a selection threshold.
+    if ed.drag_mode.is_none()
+        && pressed
+        && let Some(origin) = press_origin.or(hover)
+        && track
+            .expand2(Vec2::new(HANDLE_W + 12.0, 22.0))
+            .contains(origin)
     {
-        apply_timeline_drag(ed, ms_for(pos.x).min(ed.duration_ms));
-        ed.playing = false;
-        out.scrubbed = true;
+        let mode = pick_drag_mode(origin, track, ed);
+        let click_on_cut =
+            hovered_cut.is_some() && !matches!(mode, DragMode::StartHandle | DragMode::EndHandle);
+        if !click_on_cut {
+            ed.drag_mode = Some(mode);
+            ed.playing = false;
+            out.scrubbed = true;
+            if mode == DragMode::Playhead {
+                ed.pos_ms = ms_for(origin.x).min(ed.duration_ms.saturating_sub(1));
+                ed.snap_handles_to_playhead();
+            }
+        }
     }
-    if resp.drag_stopped() {
+    if ed.drag_mode.is_some() && down {
+        if let Some(pos) = latest_pos.or(resp.interact_pointer_pos()) {
+            apply_timeline_drag(ed, ms_for(pos.x).min(ed.duration_ms));
+            ed.playing = false;
+            out.scrubbed = true;
+        }
+    }
+    if ed.drag_mode.is_some() && (released || !down) {
         ed.drag_mode = None;
         out.drag_ended = true;
     }
     if resp.clicked()
+        && ed.drag_mode.is_none()
         && !on_handle
-        && let Some(pos) = resp.interact_pointer_pos()
+        && let Some(idx) = hovered_cut
     {
-        if let Some(idx) = hovered_cut {
-            out.restore_cut = Some(idx);
-        } else {
-            ed.pos_ms = ms_for(pos.x).min(ed.duration_ms.saturating_sub(1));
-            ed.snap_handles_to_playhead();
-            ed.playing = false;
-            out.scrubbed = true;
-            out.drag_ended = true;
-        }
+        out.restore_cut = Some(idx);
     }
     let tip = hovered_cut
-        .filter(|_| !on_handle)
+        .filter(|_| ed.drag_mode.is_none() && !on_handle)
         .and_then(|idx| ed.cuts.get(idx))
         .map(|c| {
             let dur_s = fmt_span(c.end_ms.saturating_sub(c.start_ms));
             format!("Cut ({dur_s}) — click to restore")
         });
     (out, tip)
+}
+
+fn ui_input_ptr(ctx: &egui::Context) -> (bool, bool, bool, Option<Pos2>, Option<Pos2>) {
+    ctx.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer.primary_released(),
+            i.pointer.press_origin(),
+            i.pointer.latest_pos(),
+        )
+    })
 }
 
 fn apply_timeline_drag(ed: &mut VideoEditor, m: u64) {
@@ -742,8 +784,13 @@ fn apply_timeline_drag(ed: &mut VideoEditor, m: u64) {
 
 fn draw_snagit_timeline(ui: &mut egui::Ui, ed: &mut VideoEditor) -> TimelineOutcome {
     let width = ui.available_width().max(180.0);
-    let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(width, TIMELINE_H + 28.0), Sense::click_and_drag());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TIMELINE_H + 28.0), Sense::hover());
+    // Constant explicit Id so the timeline widget never resets identity mid-drag.
+    let resp = ui.interact(
+        rect,
+        egui::Id::new("snagit_video_timeline"),
+        Sense::click_and_drag(),
+    );
     let track = Rect::from_min_max(
         Pos2::new(rect.min.x + HANDLE_W + 2.0, rect.min.y + 22.0),
         Pos2::new(rect.max.x - HANDLE_W - 2.0, rect.max.y - 6.0),
@@ -794,7 +841,8 @@ impl UiApp {
         self.video_editor
             .open(path, duration_ms, &self.video_worker, ctx);
         self.enter_view(ctx, crate::View::Editor);
-        self.status = "Drag green/red handle to cut · Click a cut to restore · I/O mark range".into();
+        self.status =
+            "Drag green/red handle to cut · Click a cut to restore · I/O mark range".into();
     }
 
     pub(crate) fn video_shortcuts(&mut self, ctx: &egui::Context) {
@@ -962,39 +1010,68 @@ impl UiApp {
         let mut play_at = jumped;
         let mut pause = was_playing && !self.video_editor.playing;
 
-        // Floating Snagit Cut / Keep only strip whenever handles are split.
-        if self.video_editor.has_selection() {
-            let span = self
-                .video_editor
-                .sel_end_ms
-                .saturating_sub(self.video_editor.sel_start_ms);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Selected: {} – {}  ({})",
-                        fmt_time(self.video_editor.sel_start_ms),
-                        fmt_time(self.video_editor.sel_end_ms),
-                        fmt_span(span)
-                    ))
-                    .monospace()
-                    .size(12.0)
-                    .color(theme::TEXT),
-                );
-                if theme::danger_pill(ui, Icon::Scissors, "Cut Out", true).clicked() {
-                    self.video_editor.cut_selection();
-                }
-                if theme::pill(ui, Icon::Crop, "Keep Only", false).clicked() {
-                    self.video_editor.keep_only_selection();
-                }
-                if theme::icon_button(ui, Icon::Close, "Cancel selection (Esc)", false, 26.0)
-                    .clicked()
-                {
-                    self.video_editor.snap_handles_to_playhead();
-                }
-            });
-            ui.add_space(4.0);
-        }
+        // Fixed-height contextual strip so the timeline NEVER shifts vertically or loses drag grip
+        // when crossing the 100ms selection threshold mid-drag.
+        ui.push_id("vid_sel_bar", |ui| {
+            let bar_sz = Vec2::new(ui.available_width().max(120.0), 32.0);
+            ui.allocate_ui_with_layout(
+                bar_sz,
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if self.video_editor.has_selection() {
+                        let span = self
+                            .video_editor
+                            .sel_end_ms
+                            .saturating_sub(self.video_editor.sel_start_ms);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Selected: {} – {}  ({})",
+                                fmt_time(self.video_editor.sel_start_ms),
+                                fmt_time(self.video_editor.sel_end_ms),
+                                fmt_span(span)
+                            ))
+                            .monospace()
+                            .size(12.0)
+                            .color(theme::TEXT),
+                        );
+                        if theme::danger_pill(ui, Icon::Scissors, "Cut Out", true).clicked() {
+                            self.video_editor.cut_selection();
+                        }
+                        if theme::pill(ui, Icon::Crop, "Keep Only", false).clicked() {
+                            self.video_editor.keep_only_selection();
+                        }
+                        if theme::icon_button(
+                            ui,
+                            Icon::Close,
+                            "Cancel selection (Esc)",
+                            false,
+                            26.0,
+                        )
+                        .clicked()
+                        {
+                            self.video_editor.snap_handles_to_playhead();
+                        }
+                    } else {
+                        let hint = if self.video_editor.has_unsaved_edits() {
+                            "Unsaved cuts — Export MP4 saves a trimmed copy (original stays safe)"
+                        } else {
+                            "Drag the green or red handle to select a section  ·  I / O mark range"
+                        };
+                        ui.label(
+                            egui::RichText::new(hint)
+                                .size(11.5)
+                                .color(if self.video_editor.has_unsaved_edits() {
+                                    theme::WARN_TEXT
+                                } else {
+                                    theme::MUTED
+                                }),
+                        );
+                    }
+                },
+            );
+        });
+        ui.add_space(4.0);
 
         let outcome = draw_snagit_timeline(ui, &mut self.video_editor);
         if outcome.scrubbed {
@@ -1163,8 +1240,15 @@ impl UiApp {
             );
             return;
         }
+        if theme::icon_button(ui, Icon::Trash, "Delete video", false, 28.0).clicked() {
+            self.request_delete_current();
+        }
         if theme::icon_button(ui, Icon::Close, "Close video", false, 28.0).clicked() {
-            self.video_editor.close(&mut self.session);
+            if self.video_editor.has_unsaved_edits() {
+                self.unsaved_action = Some(crate::UnsavedAction::CloseVideo);
+            } else {
+                self.video_editor.close(&mut self.session);
+            }
         }
         if !self.video_editor.cuts.is_empty() {
             let cur = match self.video_editor.mode {
@@ -1238,6 +1322,7 @@ impl UiApp {
         }
         self.video_editor.progress = 0.0;
         self.video_editor.last_output = None;
+        self.video_editor.export_cuts_snapshot = self.video_editor.cuts.clone();
         self.video_editor.message = Some((false, "Exporting trimmed MP4...".to_string()));
         self.video_editor.job = Some(start_export(ExportRequest {
             ffmpeg: ff.path,

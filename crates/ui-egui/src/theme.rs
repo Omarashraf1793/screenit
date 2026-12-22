@@ -1,5 +1,5 @@
-//! Visual identity: a crisp modern studio dark palette inspired by flagship capture editors —
-//! neutral graphite surfaces, hairline borders, high-contrast typography and a vivid azure accent.
+//! Visual identity: Snagit-inspired neutral dark studio palette — pure charcoal surfaces
+//! (zero blue tint), hairline borders, sky-cyan active accents and signature red capture CTAs.
 
 use crate::icons::{self, Icon};
 use eframe::egui::{
@@ -7,28 +7,28 @@ use eframe::egui::{
     Ui, Vec2,
 };
 
-pub const BG: Color32 = Color32::from_rgb(0x14, 0x15, 0x17);
-pub const CANVAS: Color32 = Color32::from_rgb(0x12, 0x13, 0x15);
-pub const SURFACE: Color32 = Color32::from_rgb(0x1E, 0x20, 0x24);
-pub const SURFACE2: Color32 = Color32::from_rgb(0x27, 0x2A, 0x30);
-pub const SURFACE3: Color32 = Color32::from_rgb(0x31, 0x35, 0x3D);
-pub const BORDER: Color32 = Color32::from_rgb(0x36, 0x3B, 0x45);
-pub const TEXT: Color32 = Color32::from_rgb(0xF2, 0xF4, 0xF8);
-pub const MUTED: Color32 = Color32::from_rgb(0xA3, 0xAA, 0xB6);
-pub const DISABLED_TEXT: Color32 = Color32::from_rgb(0x5E, 0x65, 0x72);
-pub const ACCENT: Color32 = Color32::from_rgb(0x1F, 0x7A, 0xE0);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x33, 0x89, 0xEC);
-pub const SELECTED_BG: Color32 = Color32::from_rgb(0x1A, 0x32, 0x4D);
-pub const SELECTED_BORDER: Color32 = Color32::from_rgb(0x3B, 0x8C, 0xE8);
-pub const DANGER: Color32 = Color32::from_rgb(0xD9, 0x38, 0x3E);
-pub const DANGER_HOVER: Color32 = Color32::from_rgb(0xE8, 0x4C, 0x52);
-pub const HANDLE_IN: Color32 = Color32::from_rgb(0x2E, 0xA0, 0x43);
-pub const HANDLE_IN_HOVER: Color32 = Color32::from_rgb(0x3F, 0xB9, 0x50);
-pub const HANDLE_OUT: Color32 = Color32::from_rgb(0xE0, 0x3E, 0x45);
-pub const HANDLE_OUT_HOVER: Color32 = Color32::from_rgb(0xF0, 0x56, 0x5D);
-pub const OK: Color32 = Color32::from_rgb(0x3F, 0xB9, 0x50);
-pub const WARN_BG: Color32 = Color32::from_rgb(0x2B, 0x24, 0x18);
-pub const WARN_BORDER: Color32 = Color32::from_rgb(0x7D, 0x62, 0x2D);
+pub const BG: Color32 = Color32::from_rgb(0x1B, 0x1B, 0x1B);
+pub const CANVAS: Color32 = Color32::from_rgb(0x18, 0x18, 0x18);
+pub const SURFACE: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
+pub const SURFACE2: Color32 = Color32::from_rgb(0x32, 0x32, 0x32);
+pub const SURFACE3: Color32 = Color32::from_rgb(0x3F, 0x3F, 0x3F);
+pub const BORDER: Color32 = Color32::from_rgb(0x44, 0x44, 0x44);
+pub const TEXT: Color32 = Color32::from_rgb(0xF0, 0xF0, 0xF0);
+pub const MUTED: Color32 = Color32::from_rgb(0xA6, 0xA6, 0xA6);
+pub const DISABLED_TEXT: Color32 = Color32::from_rgb(0x6D, 0x6D, 0x6D);
+pub const ACCENT: Color32 = Color32::from_rgb(0x00, 0xA4, 0xEF);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x1C, 0xB2, 0xF5);
+pub const SELECTED_BG: Color32 = Color32::from_rgb(0x1C, 0x35, 0x42);
+pub const SELECTED_BORDER: Color32 = Color32::from_rgb(0x00, 0xA4, 0xEF);
+pub const DANGER: Color32 = Color32::from_rgb(0xD9, 0x30, 0x25);
+pub const DANGER_HOVER: Color32 = Color32::from_rgb(0xE5, 0x43, 0x38);
+pub const HANDLE_IN: Color32 = Color32::from_rgb(0x28, 0xA7, 0x45);
+pub const HANDLE_IN_HOVER: Color32 = Color32::from_rgb(0x34, 0xC7, 0x59);
+pub const HANDLE_OUT: Color32 = Color32::from_rgb(0xD9, 0x30, 0x25);
+pub const HANDLE_OUT_HOVER: Color32 = Color32::from_rgb(0xE5, 0x43, 0x38);
+pub const OK: Color32 = Color32::from_rgb(0x34, 0xC7, 0x59);
+pub const WARN_BG: Color32 = Color32::from_rgb(0x2C, 0x26, 0x18);
+pub const WARN_BORDER: Color32 = Color32::from_rgb(0x78, 0x60, 0x2B);
 pub const WARN_TEXT: Color32 = Color32::from_rgb(0xF0, 0xD2, 0x8C);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -259,6 +259,50 @@ fn styled_pill(ui: &mut Ui, icon: Icon, label: &str, kind: PillKind, enabled: bo
         );
     }
     resp
+}
+
+/// Classic Snagit-style stacked Icon-above-Label button for the editor top ribbon.
+pub fn ribbon_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    tip: &str,
+    selected: bool,
+) -> Response {
+    let font = FontId::proportional(11.0);
+    let g = ui.painter().layout_no_wrap(label.to_owned(), font, TEXT);
+    let w = (g.size().x + 16.0).max(52.0);
+    let h = 48.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let hovered = resp.hovered();
+        if selected {
+            p.rect_filled(rect, 5.0, SELECTED_BG);
+            p.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(rect.min.x + 8.0, rect.max.y - 2.5),
+                    Pos2::new(rect.max.x - 8.0, rect.max.y),
+                ),
+                1.5,
+                ACCENT,
+            );
+        } else if hovered {
+            p.rect_filled(rect, 5.0, SURFACE3);
+        }
+        let fg = if selected || hovered { TEXT } else { MUTED };
+        let ir = Rect::from_center_size(
+            Pos2::new(rect.center().x, rect.min.y + 17.0),
+            Vec2::splat(19.0),
+        );
+        icons::paint(p, icon, ir, if selected { ACCENT } else { fg });
+        p.galley(
+            Pos2::new(rect.center().x - g.size().x * 0.5, rect.min.y + 30.0),
+            g,
+            fg,
+        );
+    }
+    resp.on_hover_text(tip)
 }
 
 /// One centered line that shrinks until it fits `max_w`, so a label stays inside its control.

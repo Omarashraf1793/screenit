@@ -7,12 +7,22 @@ use screenit_capture::{FrozenScreen, ScreenSource, Selection, window_at};
 use screenit_geom::{Point, Rect as IRect};
 use std::sync::Arc;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PickMode {
+    Auto,
+    Window,
+    Fullscreen,
+}
+
+const DRAG_MIN_PX: f32 = 10.0;
+
 pub struct Overlay {
     pub frozen: Arc<FrozenScreen>,
     tex: egui::TextureHandle,
     lens: egui::TextureHandle,
     start: Option<Pos2>,
     focused: bool,
+    pick_mode: PickMode,
     /// Picking the area to record rather than to capture.
     pub record: bool,
     /// Picking the area to read text from.
@@ -36,6 +46,7 @@ impl Overlay {
             lens,
             start: None,
             focused: false,
+            pick_mode: PickMode::Auto,
             record: false,
             text: false,
             scroll: false,
@@ -129,21 +140,33 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
     let painter = ui.painter();
     let uv_all = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     painter.image(ov.tex.id(), full, uv_all, Color32::WHITE);
-    painter.rect_filled(full, 0.0, Color32::from_rgba_unmultiplied(18, 20, 24, 150));
+    painter.rect_filled(full, 0.0, Color32::from_rgba_unmultiplied(16, 16, 16, 155));
 
     if !ov.focused {
         ov.focused = true;
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
     }
-    let (hover, pressed, released, esc, enter) = ui.input(|i| {
+    let (hover, pressed, released, esc, enter, key_w, key_r, key_f) = ui.input(|i| {
         (
             i.pointer.hover_pos().or(i.pointer.latest_pos()),
             i.pointer.primary_pressed(),
             i.pointer.primary_released(),
             i.key_pressed(egui::Key::Escape) || i.pointer.secondary_pressed(),
             i.key_pressed(egui::Key::Enter),
+            i.key_pressed(egui::Key::W),
+            i.key_pressed(egui::Key::R),
+            i.key_pressed(egui::Key::F),
         )
     });
+    if key_w {
+        ov.pick_mode = PickMode::Window;
+        ov.start = None;
+    } else if key_r {
+        ov.pick_mode = PickMode::Auto;
+    } else if key_f {
+        ov.pick_mode = PickMode::Fullscreen;
+        ov.start = None;
+    }
     // Escape works even when the overlay never received keyboard focus (global key state).
     if esc || screenit_platform::input::escape_down() {
         return Outcome::Cancel;
@@ -151,23 +174,30 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
     let Some(pos) = hover else {
         return Outcome::None;
     };
-    if enter && ov.record {
-        let at = to_phys(pos);
-        let rect = ov
-            .frozen
+    let monitor_rect = |at: Point| {
+        ov.frozen
             .monitors()
             .ok()
             .and_then(|ms| ms.into_iter().find(|m| m.rect.contains(at)).map(|m| m.rect))
-            .unwrap_or(b);
+            .unwrap_or(b)
+    };
+    if enter {
+        let rect = monitor_rect(to_phys(pos));
         return Outcome::Pick(Selection::Region { rect });
     }
-    if pressed {
+    let bar_rect = draw_mode_bar(painter, full, ov, pos, pressed);
+    let on_bar = bar_rect.expand(4.0).contains(pos);
+    if pressed && !on_bar {
         ov.start = Some(pos);
     }
 
-    // Selection rectangle (drag) or window under the cursor (hover).
-    let dragging = ov.start.filter(|s| (pos - *s).length() > 4.0);
-    let (hl, window_id): (Option<IRect>, Option<u64>) = if let Some(s) = dragging {
+    // Selection rectangle (drag), window lock, or monitor fullscreen highlight.
+    let dragging = ov
+        .start
+        .filter(|s| ov.pick_mode == PickMode::Auto && (pos - *s).length() > DRAG_MIN_PX);
+    let (hl, window_id): (Option<IRect>, Option<u64>) = if ov.pick_mode == PickMode::Fullscreen {
+        (Some(monitor_rect(to_phys(pos))), None)
+    } else if let Some(s) = dragging {
         let (a, c) = (to_phys(s), to_phys(pos));
         (Some(IRect::from_points(a, c)), None)
     } else {
@@ -207,7 +237,13 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
                 painter.circle_stroke(c, 5.0, Stroke::new(2.0, accent));
             }
         }
-        let label = format!("{} × {}", r.w, r.h);
+        let mode_hint = match ov.pick_mode {
+            PickMode::Fullscreen => "Fullscreen — click to capture",
+            PickMode::Window => "Window — click to capture",
+            PickMode::Auto if dragging.is_some() => "Release to capture",
+            PickMode::Auto => "Click window or drag region",
+        };
+        let label = format!("{} × {}  ·  {mode_hint}", r.w, r.h);
         let font = egui::FontId::proportional(12.5);
         let g = painter.layout_no_wrap(label, font, Color32::WHITE);
         let above = sr.min.y - full.min.y > 30.0;
@@ -217,93 +253,32 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
             sr.min + egui::vec2(6.0, 6.0)
         };
         let pill = Rect::from_min_size(at, g.size() + egui::vec2(16.0, 8.0));
-        painter.rect_filled(pill, 6.0, Color32::from_rgba_unmultiplied(34, 37, 42, 235));
+        painter.rect_filled(pill, 6.0, Color32::from_rgba_unmultiplied(38, 38, 38, 240));
         painter.galley(pill.min + egui::vec2(8.0, 4.0), g, Color32::WHITE);
     }
-    // Crosshair.
-    let line = Stroke::new(1.0, accent.gamma_multiply(0.75));
-    painter.hline(full.x_range(), pos.y, line);
-    painter.vline(pos.x, full.y_range(), line);
-
-    // Hint pill at the top centre.
-    {
-        let text = if ov.record {
-            "Record: drag an area  ·  Click a window  ·  Enter for the whole screen  ·  Esc to cancel"
-        } else if ov.scroll {
-            "Scrolling capture: drag the area that scrolls  ·  Click a window  ·  Esc to cancel"
-        } else {
-            "Drag to select a region  ·  Click a window  ·  Esc or right-click to cancel"
-        };
-        let g = painter.layout_no_wrap(
-            text.into(),
-            egui::FontId::proportional(13.0),
-            Color32::WHITE,
-        );
-        let pill = Rect::from_center_size(
-            Pos2::new(full.center().x, full.min.y + 34.0),
-            g.size() + egui::vec2(28.0, 14.0),
-        );
-        if !pill.expand(30.0).contains(pos) {
-            painter.rect_filled(pill, 6.0, Color32::from_rgba_unmultiplied(34, 37, 42, 235));
-            painter.rect_stroke(
-                pill,
-                6.0,
-                Stroke::new(1.0, crate::theme::BORDER),
-                egui::StrokeKind::Inside,
-            );
-            painter.galley(pill.min + egui::vec2(14.0, 7.0), g, Color32::WHITE);
-        }
+    // Crosshair (hidden while hovering the top mode bar).
+    if !on_bar {
+        let line = Stroke::new(1.0, accent.gamma_multiply(0.75));
+        painter.hline(full.x_range(), pos.y, line);
+        painter.vline(pos.x, full.y_range(), line);
     }
 
-    // Magnifier next to the cursor: 8x zoom of the pixels under it, with the physical position.
-    {
-        let lens = 120.0;
-        let px = 15.0; // source pixels across the lens
-        let fx = (pos.x - full.min.x) / full.width().max(1.0);
-        let fy = (pos.y - full.min.y) / full.height().max(1.0);
-        let hw = px / 2.0 / b.w.max(1) as f32;
-        let hh = px / 2.0 / b.h.max(1) as f32;
-        let uv = Rect::from_min_max(Pos2::new(fx - hw, fy - hh), Pos2::new(fx + hw, fy + hh));
-        let mut at = pos + egui::vec2(24.0, 24.0);
-        if at.x + lens > full.max.x {
-            at.x = pos.x - 24.0 - lens;
-        }
-        if at.y + lens + 26.0 > full.max.y {
-            at.y = pos.y - 24.0 - lens - 26.0;
-        }
-        let r = Rect::from_min_size(at, egui::vec2(lens, lens));
-        painter.rect_filled(
-            r.expand(3.0),
-            8.0,
-            Color32::from_rgba_unmultiplied(34, 37, 42, 240),
-        );
-        painter.image(ov.lens.id(), r, uv, Color32::WHITE);
-        let cell = lens / px;
-        painter.rect_stroke(
-            Rect::from_center_size(r.center(), egui::vec2(cell, cell)),
-            0.0,
-            Stroke::new(1.0, accent),
-            egui::StrokeKind::Middle,
-        );
-        painter.rect_stroke(
-            r.expand(3.0),
-            8.0,
-            Stroke::new(1.0, crate::theme::BORDER),
-            egui::StrokeKind::Inside,
-        );
-        let p = to_phys(pos);
-        painter.text(
-            Pos2::new(r.center().x, r.max.y + 15.0),
-            egui::Align2::CENTER_CENTER,
-            format!("{}, {}", p.x, p.y),
-            egui::FontId::proportional(11.5),
-            Color32::WHITE,
-        );
+    // Magnifier next to the cursor (hidden over the top mode bar).
+    if !on_bar && ov.pick_mode != PickMode::Fullscreen {
+        draw_magnifier(painter, full, &ov.lens, pos, b, accent);
     }
-    if released {
+    if released && !on_bar {
         let started = ov.start.take();
+        if ov.pick_mode == PickMode::Fullscreen {
+            let rect = monitor_rect(to_phys(pos));
+            return Outcome::Pick(Selection::Region { rect });
+        }
         if let Some(r) = hl {
-            if started.is_some_and(|s| (pos - s).length() > 4.0) && r.w > 0 && r.h > 0 {
+            if ov.pick_mode == PickMode::Auto
+                && started.is_some_and(|s| (pos - s).length() > DRAG_MIN_PX)
+                && r.w > 0
+                && r.h > 0
+            {
                 return Outcome::Pick(Selection::Region { rect: r });
             }
             if let Some(id) = window_id {
@@ -312,4 +287,123 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
         }
     }
     Outcome::None
+}
+
+fn draw_magnifier(
+    painter: &egui::Painter,
+    full: Rect,
+    lens_tex: &egui::TextureHandle,
+    pos: Pos2,
+    bounds: IRect,
+    accent: Color32,
+) {
+    let lens = 120.0;
+    let px = 15.0; // source pixels across the lens
+    let fx = (pos.x - full.min.x) / full.width().max(1.0);
+    let fy = (pos.y - full.min.y) / full.height().max(1.0);
+    let hw = px / 2.0 / bounds.w.max(1) as f32;
+    let hh = px / 2.0 / bounds.h.max(1) as f32;
+    let uv = Rect::from_min_max(Pos2::new(fx - hw, fy - hh), Pos2::new(fx + hw, fy + hh));
+    let mut at = pos + egui::vec2(24.0, 24.0);
+    if at.x + lens > full.max.x {
+        at.x = pos.x - 24.0 - lens;
+    }
+    if at.y + lens + 26.0 > full.max.y {
+        at.y = pos.y - 24.0 - lens - 26.0;
+    }
+    let r = Rect::from_min_size(at, egui::vec2(lens, lens));
+    painter.rect_filled(
+        r.expand(3.0),
+        8.0,
+        Color32::from_rgba_unmultiplied(38, 38, 38, 242),
+    );
+    painter.image(lens_tex.id(), r, uv, Color32::WHITE);
+    let cell = lens / px;
+    painter.rect_stroke(
+        Rect::from_center_size(r.center(), egui::vec2(cell, cell)),
+        0.0,
+        Stroke::new(1.0, accent),
+        egui::StrokeKind::Middle,
+    );
+    painter.rect_stroke(
+        r.expand(3.0),
+        8.0,
+        Stroke::new(1.0, crate::theme::BORDER),
+        egui::StrokeKind::Inside,
+    );
+    let p = Point::new(
+        bounds.x + (fx * bounds.w as f32).round() as i32,
+        bounds.y + (fy * bounds.h as f32).round() as i32,
+    );
+    painter.text(
+        Pos2::new(r.center().x, r.max.y + 15.0),
+        egui::Align2::CENTER_CENTER,
+        format!("{}, {}", p.x, p.y),
+        egui::FontId::proportional(11.5),
+        Color32::WHITE,
+    );
+}
+
+fn draw_mode_bar(
+    painter: &egui::Painter,
+    full: Rect,
+    ov: &mut Overlay,
+    pos: Pos2,
+    pressed: bool,
+) -> Rect {
+    let modes = [
+        (PickMode::Auto, "Region / Window (R)"),
+        (PickMode::Window, "Window (W)"),
+        (PickMode::Fullscreen, "Fullscreen (F)"),
+    ];
+    let pad = 6.0;
+    let gap = 6.0;
+    let h = 32.0;
+    let font = egui::FontId::proportional(12.5);
+    let mut widths = [0.0_f32; 3];
+    let mut total_w = pad * 2.0 + gap * 2.0;
+    for (i, (_, label)) in modes.iter().enumerate() {
+        let g = painter.layout_no_wrap((*label).to_string(), font.clone(), Color32::WHITE);
+        widths[i] = g.size().x + 22.0;
+        total_w += widths[i];
+    }
+    let bar = Rect::from_center_size(
+        Pos2::new(full.center().x, full.min.y + 32.0),
+        egui::vec2(total_w, h + pad * 2.0),
+    );
+    painter.rect_filled(bar, 8.0, Color32::from_rgba_unmultiplied(38, 38, 38, 242));
+    painter.rect_stroke(
+        bar,
+        8.0,
+        Stroke::new(1.0, crate::theme::BORDER),
+        egui::StrokeKind::Inside,
+    );
+    let mut x = bar.min.x + pad;
+    for (i, (m, label)) in modes.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(x, bar.min.y + pad), egui::vec2(widths[i], h));
+        let active = ov.pick_mode == *m;
+        let hovered = r.contains(pos);
+        if active {
+            painter.rect_filled(r, 6.0, crate::theme::ACCENT);
+        } else if hovered {
+            painter.rect_filled(r, 6.0, crate::theme::SURFACE3);
+        }
+        painter.text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            *label,
+            font.clone(),
+            if active || hovered {
+                Color32::WHITE
+            } else {
+                crate::theme::TEXT
+            },
+        );
+        if pressed && hovered {
+            ov.pick_mode = *m;
+            ov.start = None;
+        }
+        x += widths[i] + gap;
+    }
+    bar
 }

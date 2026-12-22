@@ -216,8 +216,8 @@ impl UiApp {
             Icon::Capture,
             &t("bar.capture"),
             Some("PrtSc"),
-            ACCENT,
-            theme::ACCENT_HOVER,
+            theme::DANGER,
+            theme::DANGER_HOVER,
         );
         if cta.on_hover_text(t("bar.capture.tip")).clicked() {
             self.start_capture(ctx, Pending::Overlay, None);
@@ -257,8 +257,8 @@ impl UiApp {
             Icon::Capture,
             &t("bar.capture"),
             Some("PrtSc"),
-            ACCENT,
-            theme::ACCENT_HOVER,
+            theme::DANGER,
+            theme::DANGER_HOVER,
         );
         if cta.on_hover_text(t("bar.capture.tip")).clicked() {
             self.start_capture(ctx, Pending::Overlay, None);
@@ -360,7 +360,7 @@ impl UiApp {
             theme::brand_mark(ui.painter(), r);
             ui.label(egui::RichText::new("screenIt").size(14.5).strong());
             ui.add_space(6.0);
-            if theme::pill(ui, Icon::Capture, &t("bar.capture"), false)
+            if theme::danger_pill(ui, Icon::Capture, &t("bar.capture"), true)
                 .on_hover_text(t("bar.capture.tip"))
                 .clicked()
             {
@@ -407,7 +407,68 @@ impl UiApp {
         });
     }
 
-    fn top_bar_editor_actions(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    /// Classic Snagit top tools ribbon: stacked Icon-above-Label tool buttons across the editor.
+    pub(crate) fn editor_ribbon(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let top_rect = ui.max_rect();
+        ui.painter().line_segment(
+            [top_rect.left_bottom(), top_rect.right_bottom()],
+            Stroke::new(1.0, BORDER),
+        );
+        egui::ScrollArea::horizontal()
+            .id_salt("snagit_editor_ribbon")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.add_space(4.0);
+                    for (i, (tool, name, icon, key)) in Tool::ALL.iter().enumerate() {
+                        if i == 1 || i == 5 || i == 7 || i == 10 {
+                            separator(ui);
+                        }
+                        if theme::ribbon_button(
+                            ui,
+                            *icon,
+                            name,
+                            &format!("{name} ({key})"),
+                            self.tool == *tool,
+                        )
+                        .clicked()
+                        {
+                            self.tool = *tool;
+                        }
+                    }
+                    if self.session.doc.is_some() {
+                        separator(ui);
+                        if theme::ribbon_button(
+                            ui,
+                            Icon::Text,
+                            "Grab Text",
+                            &t("top.ocr"),
+                            false,
+                        )
+                        .clicked()
+                        {
+                            self.reading = None;
+                            self.grab_document_text(ctx);
+                        }
+                        if theme::ribbon_button(
+                            ui,
+                            Icon::Blur,
+                            "Redact",
+                            &t("top.hide_secrets.tip"),
+                            false,
+                        )
+                        .clicked()
+                            && self.secret_rx.is_none()
+                        {
+                            self.hide_document_secrets(ctx);
+                        }
+                    }
+                });
+            });
+    }
+
+    fn top_bar_editor_actions(&mut self, ui: &mut egui::Ui, _ctx: &egui::Context) {
         let is_video = self.video_editor.is_open();
         separator(ui);
         if is_video {
@@ -429,27 +490,6 @@ impl UiApp {
             }
             if theme::icon_button(ui, Icon::Redo, &t("top.redo"), false, 30.0).clicked() {
                 self.run("edit.redo", json!({}));
-            }
-            if self.session.doc.is_some()
-                && theme::pill(ui, Icon::Text, &t("top.grab_image"), false)
-                    .on_hover_text(t("top.ocr"))
-                    .clicked()
-            {
-                self.reading = None;
-                self.grab_document_text(ctx);
-            }
-            if self.session.doc.is_some()
-                && theme::pill_enabled(
-                    ui,
-                    Icon::Blur,
-                    &t("top.hide_secrets"),
-                    false,
-                    self.secret_rx.is_none(),
-                )
-                .on_hover_text(t("top.hide_secrets.tip"))
-                .clicked()
-            {
-                self.hide_document_secrets(ctx);
             }
         }
         ui.with_layout(crate::far_layout(), |ui| {
@@ -554,8 +594,8 @@ impl UiApp {
         }
     }
 
-    /// Tools, the picture and the properties, in three columns that do not cover each other.
-    /// When a video is open, give it the full width without image-annotation clutter.
+    /// Classic Snagit editor layout: full-width canvas on the left, Quick Styles panel on the right.
+    /// When a video is open, give the video stage the full width without image-annotation clutter.
     pub(crate) fn editor_columns(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let rect = ui.max_rect();
         if self.video_editor.is_open() && self.reading.is_none() {
@@ -563,32 +603,30 @@ impl UiApp {
             return;
         }
         let rtl = screenit_i18n::is_rtl();
-        const TOOLS: f32 = 58.0;
-        const PROPS: f32 = 248.0;
-        let (start_w, end_w) = if rtl { (PROPS, TOOLS) } else { (TOOLS, PROPS) };
-        let start_w = start_w.min(rect.width());
-        let end_w = end_w.min((rect.width() - start_w).max(0.0));
-        let start = Rect::from_min_size(rect.min, Vec2::new(start_w, rect.height()));
-        let end = Rect::from_min_size(
-            Pos2::new(rect.max.x - end_w, rect.min.y),
-            Vec2::new(end_w, rect.height()),
-        );
-        let picture = Rect::from_min_max(
-            Pos2::new(start.max.x, rect.min.y),
-            Pos2::new(end.min.x, rect.max.y),
-        );
-        let painter = ui.painter();
-        painter.rect_filled(start, 0.0, SURFACE);
-        painter.rect_filled(end, 0.0, SURFACE);
-        painter.vline(start.max.x, rect.y_range(), Stroke::new(1.0, BORDER));
-        painter.vline(end.min.x, rect.y_range(), Stroke::new(1.0, BORDER));
-        if rtl {
-            self.properties_column(ui, start);
-            self.tools_column(ui, end);
+        const PROPS: f32 = 256.0;
+        let props_w = PROPS.min(rect.width());
+        let (props_rect, picture) = if rtl {
+            let split = rect.min.x + props_w;
+            (
+                Rect::from_min_max(rect.min, Pos2::new(split, rect.max.y)),
+                Rect::from_min_max(Pos2::new(split, rect.min.y), rect.max),
+            )
         } else {
-            self.tools_column(ui, start);
-            self.properties_column(ui, end);
-        }
+            let split = rect.max.x - props_w;
+            (
+                Rect::from_min_max(Pos2::new(split, rect.min.y), rect.max),
+                Rect::from_min_max(rect.min, Pos2::new(split, rect.max.y)),
+            )
+        };
+        let painter = ui.painter();
+        painter.rect_filled(props_rect, 0.0, SURFACE);
+        let div_x = if rtl {
+            props_rect.max.x
+        } else {
+            props_rect.min.x
+        };
+        painter.vline(div_x, rect.y_range(), Stroke::new(1.0, BORDER));
+        self.properties_column(ui, props_rect);
         self.picture_column(ui, picture);
     }
 
@@ -600,11 +638,6 @@ impl UiApp {
         );
         child.shrink_clip_rect(rect);
         child
-    }
-
-    fn tools_column(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let mut child = self.column(ui, rect);
-        self.tool_palette(&mut child);
     }
 
     fn properties_column(&mut self, ui: &mut egui::Ui, rect: Rect) {
@@ -625,32 +658,6 @@ impl UiApp {
         } else {
             crate::canvas::show(self, &mut child);
         }
-    }
-
-    /// Vertical tool palette on the left of the editor.
-    pub(crate) fn tool_palette(&mut self, ui: &mut egui::Ui) {
-        ui.vertical_centered(|ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.add_space(4.0);
-            for (i, (t, name, icon, key)) in Tool::ALL.iter().enumerate() {
-                if i == 1 || i == 5 || i == 7 || i == 10 {
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(28.0, 9.0), egui::Sense::hover());
-                    ui.painter()
-                        .hline(r.x_range(), r.center().y, Stroke::new(1.0, BORDER));
-                }
-                if theme::icon_button(
-                    ui,
-                    *icon,
-                    &format!("{name}  ({key})"),
-                    self.tool == *t,
-                    38.0,
-                )
-                .clicked()
-                {
-                    self.tool = *t;
-                }
-            }
-        });
     }
 
     /// What the property panel needs to know about the selected object.
@@ -889,6 +896,13 @@ impl UiApp {
             self.zoom = 1.0;
             self.fit = false;
         }
+        if self.last_saved.is_some() {
+            ui.add_space(16.0);
+            theme::caption(ui, "Capture");
+            if theme::danger_pill(ui, Icon::Trash, "Delete Capture", true).clicked() {
+                self.request_delete_current();
+            }
+        }
     }
 
     /// Bottom status bar: message on the left, image size and Recent tray toggle on the right.
@@ -984,9 +998,54 @@ impl UiApp {
                         let is_active = open_video.as_deref().is_some_and(|p| {
                             e["kind"].as_str() == Some("video") && e["path"].as_str() == Some(p)
                         });
-                        if self.recent_card(ui, e, id, is_active).clicked() {
+                        let resp = self.recent_card(ui, e, id, is_active);
+                        let title = e["title"].as_str().unwrap_or("(untitled)").to_string();
+                        let mut del = false;
+                        if ui.rect_contains_pointer(resp.rect) {
+                            let btn = Rect::from_min_size(
+                                Pos2::new(resp.rect.max.x - 20.0, resp.rect.min.y + 4.0),
+                                Vec2::splat(16.0),
+                            );
+                            let dr = ui.interact(
+                                btn,
+                                ui.scope_id().with(("rec-del", id)),
+                                egui::Sense::click(),
+                            );
+                            ui.painter().rect_filled(
+                                btn,
+                                3.0,
+                                if dr.hovered() {
+                                    theme::DANGER
+                                } else {
+                                    Color32::from_black_alpha(190)
+                                },
+                            );
+                            crate::icons::paint(
+                                ui.painter(),
+                                Icon::Trash,
+                                btn.shrink(3.5),
+                                Color32::WHITE,
+                            );
+                            if dr.on_hover_text("Delete capture").clicked() {
+                                del = true;
+                            }
+                        }
+                        if del {
+                            self.delete_confirm = Some((id, title.clone()));
+                        } else if resp.clicked() {
                             open_id = Some(id);
                         }
+                        resp.context_menu(|ui| {
+                            if ui
+                                .button(
+                                    egui::RichText::new("Delete...").color(theme::DANGER_HOVER),
+                                )
+                                .clicked()
+                            {
+                                self.delete_confirm = Some((id, title.clone()));
+                                ui.close();
+                            }
+                        });
                     }
                 });
             });
@@ -1015,12 +1074,7 @@ impl UiApp {
                 (theme::SURFACE2, BORDER, 1.0)
             };
             p.rect_filled(rect, 6.0, fill);
-            p.rect_stroke(
-                rect,
-                6.0,
-                Stroke::new(bw, border),
-                egui::StrokeKind::Inside,
-            );
+            p.rect_stroke(rect, 6.0, Stroke::new(bw, border), egui::StrokeKind::Inside);
             let inner = rect.shrink(3.0);
             p.rect_filled(inner, 4.0, theme::BG);
             if let Some(Some(t)) = self.thumbs.get(&id) {

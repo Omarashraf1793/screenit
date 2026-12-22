@@ -586,14 +586,14 @@ pub fn dark_title_bar() {
     let Some(h) = main_window() else { return };
     let on: i32 = 1;
     // Windows 11 DWM colour attributes (COLORREF = 0x00BBGGRR); ignored safely on Windows 10.
-    // Border: #363B45, Caption: #1E2024, Text: #F2F4F8.
+    // Border: #444444, Caption: #262626, Text: #F0F0F0.
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWA_CAPTION_COLOR: u32 = 35;
     const DWMWA_TEXT_COLOR: u32 = 36;
     let colors: [(u32, u32); 3] = [
-        (DWMWA_BORDER_COLOR, 0x0045_3B36),
-        (DWMWA_CAPTION_COLOR, 0x0024_201E),
-        (DWMWA_TEXT_COLOR, 0x00F8_F4F2),
+        (DWMWA_BORDER_COLOR, 0x0044_4444),
+        (DWMWA_CAPTION_COLOR, 0x0026_2626),
+        (DWMWA_TEXT_COLOR, 0x00F0_F0F0),
     ];
     // SAFETY: valid window handle owned by this process; stack values outlive each call.
     unsafe {

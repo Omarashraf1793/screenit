@@ -131,7 +131,15 @@ pub(crate) enum View {
     About,
 }
 
-const COMPACT_SIZE: [f32; 2] = [580.0, 308.0];
+/// Pending action paused while asking the user whether to save trimmed video edits.
+pub(crate) enum UnsavedAction {
+    HideToTray,
+    QuitApp,
+    CloseVideo,
+    OpenEntry(u64, Vec<Value>),
+}
+
+const COMPACT_SIZE: [f32; 2] = [590.0, 316.0];
 const EDITOR_SIZE: [f32; 2] = [1280.0, 820.0];
 const TUTORIAL_SIZE: [f32; 2] = [960.0, 760.0];
 
@@ -215,6 +223,8 @@ pub struct UiApp {
     pub(crate) capture_mode: CaptureMode,
     pub(crate) recent_open: bool,
     pub(crate) recent_cache: (u64, Option<Instant>, Vec<Value>),
+    pub(crate) unsaved_action: Option<UnsavedAction>,
+    pub(crate) delete_confirm: Option<(u64, String)>,
     pub(crate) video_editor: video_editor::VideoEditor,
     pub(crate) video_worker: video_worker::VideoWorker,
     /// Physical window position to return to after a capture / when leaving the tray.
@@ -320,6 +330,8 @@ impl UiApp {
             capture_mode: CaptureMode::AllInOne,
             recent_open: true,
             recent_cache: (0, None, Vec::new()),
+            unsaved_action: None,
+            delete_confirm: None,
             video_editor: video_editor::VideoEditor::default(),
             video_worker,
             polish: Default::default(),
@@ -868,7 +880,14 @@ impl UiApp {
                 }
                 UiEvent::Notice(msg) => self.status = msg,
                 UiEvent::UpdateTick => self.auto_update_check(),
-                UiEvent::Quit => self.quit = true,
+                UiEvent::Quit => {
+                    if self.video_editor.has_unsaved_edits() {
+                        self.unsaved_action = Some(UnsavedAction::QuitApp);
+                        self.restore_window(ctx);
+                    } else {
+                        self.quit = true;
+                    }
+                }
             }
         }
     }
@@ -1061,9 +1080,12 @@ impl eframe::App for UiApp {
         let close = ctx.input(|i| i.viewport().close_requested());
         let iconic = screenit_platform::window::is_iconic();
         if close && !self.quit {
-            // Closing the window keeps screenIt running in the tray (Quit is in the tray menu).
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.send_to_tray();
+            if self.video_editor.has_unsaved_edits() {
+                self.unsaved_action = Some(UnsavedAction::HideToTray);
+            } else {
+                self.send_to_tray();
+            }
         } else if iconic
             && !self.tray
             && self.overlay.is_none()
@@ -1185,6 +1207,11 @@ impl eframe::App for UiApp {
                 egui::Panel::top("topbar")
                     .frame(bar(theme::SURFACE))
                     .show(ui, |ui| self.top_bar(ui, &ctx));
+                if !self.video_editor.is_open() && self.reading.is_none() {
+                    egui::Panel::top("editor_ribbon")
+                        .frame(theme::panel_frame(theme::SURFACE, 4))
+                        .show(ui, |ui| self.editor_ribbon(ui, &ctx));
+                }
                 egui::Panel::bottom("status")
                     .frame(theme::panel_frame(theme::SURFACE, 4))
                     .show(ui, |ui| self.status_bar(ui));
@@ -1212,6 +1239,123 @@ impl eframe::App for UiApp {
                     .frame(theme::panel_frame(theme::CANVAS, 0))
                     .show(ui, |ui| self.editor_columns(ui, &ctx));
             }
+        }
+        self.draw_dialogs(&ctx);
+    }
+}
+
+impl UiApp {
+    fn draw_dialogs(&mut self, ctx: &egui::Context) {
+        self.draw_unsaved_dialog(ctx);
+        self.draw_delete_dialog(ctx);
+    }
+
+    fn draw_unsaved_dialog(&mut self, ctx: &egui::Context) {
+        if self.unsaved_action.is_none() {
+            return;
+        }
+        let mut choice: Option<&'static str> = None;
+        egui::Window::new("Unsaved video edits")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_min_width(360.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Your original untrimmed recording is always kept safe and unchanged.\n\
+                         Do you want to save a trimmed copy before leaving?",
+                    )
+                    .color(theme::TEXT),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if theme::pill(ui, Icon::Save, "Save trimmed copy", true).clicked() {
+                        choice = Some("save");
+                    }
+                    if theme::danger_pill(ui, Icon::Close, "Don't save edits", true).clicked() {
+                        choice = Some("discard");
+                    }
+                    if ui.button("Cancel").clicked() {
+                        choice = Some("cancel");
+                    }
+                });
+            });
+        match choice {
+            Some("save") => {
+                self.unsaved_action = None;
+                self.export_video_smart();
+            }
+            Some("discard") => {
+                let act = self.unsaved_action.take();
+                self.video_editor.discard_edits();
+                if let Some(a) = act {
+                    self.run_unsaved_action(a, ctx);
+                }
+            }
+            Some("cancel") => self.unsaved_action = None,
+            _ => {}
+        }
+    }
+
+    fn run_unsaved_action(&mut self, action: UnsavedAction, ctx: &egui::Context) {
+        match action {
+            UnsavedAction::HideToTray => self.send_to_tray(),
+            UnsavedAction::QuitApp => self.quit = true,
+            UnsavedAction::CloseVideo => self.video_editor.close(&mut self.session),
+            UnsavedAction::OpenEntry(id, entries) => {
+                self.open_library_entry_now(id, &entries, ctx);
+            }
+        }
+    }
+
+    fn draw_delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some((id, title)) = self.delete_confirm.clone() else {
+            return;
+        };
+        let mut choice: Option<&'static str> = None;
+        egui::Window::new("Delete capture?")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_min_width(360.0);
+                ui.label(
+                    egui::RichText::new(format!("Delete \"{title}\" from your library?"))
+                        .color(theme::TEXT),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "You can remove it from the list only or permanently delete the file on disk.",
+                    )
+                    .size(11.5)
+                    .color(theme::MUTED),
+                );
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if theme::danger_pill(ui, Icon::Trash, "Delete file", true).clicked() {
+                        choice = Some("disk");
+                    }
+                    if ui.button("Remove from list").clicked() {
+                        choice = Some("list");
+                    }
+                    if ui.button("Cancel").clicked() {
+                        choice = Some("cancel");
+                    }
+                });
+            });
+        match choice {
+            Some("disk") => {
+                self.delete_confirm = None;
+                self.execute_delete_entry(id, true);
+            }
+            Some("list") => {
+                self.delete_confirm = None;
+                self.execute_delete_entry(id, false);
+            }
+            Some("cancel") => self.delete_confirm = None,
+            _ => {}
         }
     }
 }
