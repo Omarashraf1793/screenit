@@ -1375,7 +1375,8 @@ impl UiApp {
             return;
         }
         let default_name = default_filename("png");
-        let Some(out) = self.ask_save_path("Export video frame", &default_name, &[("PNG", "*.png")])
+        let Some(out) =
+            self.ask_save_path("Export video frame", &default_name, &[("PNG", "*.png")])
         else {
             return;
         };

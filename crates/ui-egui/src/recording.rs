@@ -765,10 +765,20 @@ fn toolbar_waiting(
         egui::FontId::proportional(13.5),
         Color32::WHITE,
     );
-    let mic = Rect::from_min_size(Pos2::new(start.max.x + 10.0, cy - 16.0), Vec2::new(72.0, 32.0));
+    let mic = Rect::from_min_size(
+        Pos2::new(start.max.x + 10.0, cy - 16.0),
+        Vec2::new(72.0, 32.0),
+    );
     let sys = Rect::from_min_size(Pos2::new(mic.max.x + 6.0, cy - 16.0), Vec2::new(84.0, 32.0));
     let mic_resp = toggle_button(ui, mic, Icon::Mic, "Mic", "Microphone", r.opts.mic);
-    let sys_resp = toggle_button(ui, sys, Icon::Speaker, "Audio", "System audio", r.opts.system);
+    let sys_resp = toggle_button(
+        ui,
+        sys,
+        Icon::Speaker,
+        "Audio",
+        "System audio",
+        r.opts.system,
+    );
     p.text(
         Pos2::new(sys.max.x + 12.0, cy),
         egui::Align2::LEFT_CENTER,
@@ -803,7 +813,11 @@ fn toggle_button(
     let hovered = resp.hovered();
     let (fill, stroke, fg) = if on {
         (
-            if hovered { SURFACE3 } else { theme::SELECTED_BG },
+            if hovered {
+                SURFACE3
+            } else {
+                theme::SELECTED_BG
+            },
             theme::SELECTED_BORDER,
             TEXT,
         )

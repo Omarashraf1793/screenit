@@ -627,11 +627,7 @@ impl UiApp {
     fn restore_window(&mut self, ctx: &egui::Context) {
         // Coming back maximized must not be followed by "un-minimize": that restore
         // undoes the maximize and leaves the old frame on screen.
-        let anchor = if self.tray {
-            self.home
-        } else {
-            self.saved_pos
-        };
+        let anchor = if self.tray { self.home } else { self.saved_pos };
         let zoomed = if self.tray {
             let (x, y) = self.home.unwrap_or((120, 80));
             let zoomed = screenit_platform::window::leave_tray(x, y);
