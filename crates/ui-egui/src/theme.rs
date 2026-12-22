@@ -1,5 +1,5 @@
-//! Visual identity: a calm, matte Windows 11-inspired dark palette with flat surfaces,
-//! hairline borders and a single slate-teal accent, plus shared UI widgets.
+//! Visual identity: a crisp modern studio dark palette inspired by flagship capture editors —
+//! neutral graphite surfaces, hairline borders, high-contrast typography and a vivid azure accent.
 
 use crate::icons::{self, Icon};
 use eframe::egui::{
@@ -7,28 +7,29 @@ use eframe::egui::{
     Ui, Vec2,
 };
 
-pub const BG: Color32 = Color32::from_rgb(0x18, 0x1A, 0x1E);
-pub const CANVAS: Color32 = Color32::from_rgb(0x18, 0x1A, 0x1E);
-pub const SURFACE: Color32 = Color32::from_rgb(0x22, 0x25, 0x2A);
-pub const SURFACE2: Color32 = Color32::from_rgb(0x22, 0x25, 0x2A);
-pub const SURFACE3: Color32 = Color32::from_rgb(0x2B, 0x2F, 0x36);
-pub const BORDER: Color32 = Color32::from_rgb(0x32, 0x36, 0x3E);
-pub const TEXT: Color32 = Color32::from_rgb(0xEC, 0xEE, 0xF2);
-pub const MUTED: Color32 = Color32::from_rgb(0x9B, 0xA3, 0xAE);
-pub const DISABLED_TEXT: Color32 = Color32::from_rgb(0x6E, 0x76, 0x81);
-pub const ACCENT: Color32 = Color32::from_rgb(0x2E, 0x6F, 0x80);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x36, 0x7A, 0x8C);
-pub const SELECTED_BG: Color32 = Color32::from_rgb(0x1F, 0x33, 0x3B);
-pub const SELECTED_BORDER: Color32 = Color32::from_rgb(0x3B, 0x7A, 0x8C);
-pub const ACCENT2: Color32 = SELECTED_BORDER;
-pub const DANGER: Color32 = Color32::from_rgb(0xB8, 0x3E, 0x3E);
-pub const DANGER_HOVER: Color32 = Color32::from_rgb(0xC9, 0x4B, 0x4B);
-pub const HANDLE_IN: Color32 = Color32::from_rgb(0x3D, 0x9A, 0x6A);
-pub const HANDLE_OUT: Color32 = Color32::from_rgb(0xC9, 0x4B, 0x4B);
-pub const OK: Color32 = Color32::from_rgb(0x4A, 0x9E, 0x7D);
-pub const WARN_BG: Color32 = Color32::from_rgb(0x2A, 0x26, 0x1D);
-pub const WARN_BORDER: Color32 = Color32::from_rgb(0x6B, 0x58, 0x32);
-pub const WARN_TEXT: Color32 = Color32::from_rgb(0xE1, 0xC8, 0x8C);
+pub const BG: Color32 = Color32::from_rgb(0x14, 0x15, 0x17);
+pub const CANVAS: Color32 = Color32::from_rgb(0x12, 0x13, 0x15);
+pub const SURFACE: Color32 = Color32::from_rgb(0x1E, 0x20, 0x24);
+pub const SURFACE2: Color32 = Color32::from_rgb(0x27, 0x2A, 0x30);
+pub const SURFACE3: Color32 = Color32::from_rgb(0x31, 0x35, 0x3D);
+pub const BORDER: Color32 = Color32::from_rgb(0x36, 0x3B, 0x45);
+pub const TEXT: Color32 = Color32::from_rgb(0xF2, 0xF4, 0xF8);
+pub const MUTED: Color32 = Color32::from_rgb(0xA3, 0xAA, 0xB6);
+pub const DISABLED_TEXT: Color32 = Color32::from_rgb(0x5E, 0x65, 0x72);
+pub const ACCENT: Color32 = Color32::from_rgb(0x1F, 0x7A, 0xE0);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0x33, 0x89, 0xEC);
+pub const SELECTED_BG: Color32 = Color32::from_rgb(0x1A, 0x32, 0x4D);
+pub const SELECTED_BORDER: Color32 = Color32::from_rgb(0x3B, 0x8C, 0xE8);
+pub const DANGER: Color32 = Color32::from_rgb(0xD9, 0x38, 0x3E);
+pub const DANGER_HOVER: Color32 = Color32::from_rgb(0xE8, 0x4C, 0x52);
+pub const HANDLE_IN: Color32 = Color32::from_rgb(0x2E, 0xA0, 0x43);
+pub const HANDLE_IN_HOVER: Color32 = Color32::from_rgb(0x3F, 0xB9, 0x50);
+pub const HANDLE_OUT: Color32 = Color32::from_rgb(0xE0, 0x3E, 0x45);
+pub const HANDLE_OUT_HOVER: Color32 = Color32::from_rgb(0xF0, 0x56, 0x5D);
+pub const OK: Color32 = Color32::from_rgb(0x3F, 0xB9, 0x50);
+pub const WARN_BG: Color32 = Color32::from_rgb(0x2B, 0x24, 0x18);
+pub const WARN_BORDER: Color32 = Color32::from_rgb(0x7D, 0x62, 0x2D);
+pub const WARN_TEXT: Color32 = Color32::from_rgb(0xF0, 0xD2, 0x8C);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PillKind {
@@ -45,10 +46,10 @@ pub fn apply(ctx: &egui::Context) {
         let v = &mut s.visuals;
         v.dark_mode = true;
         v.panel_fill = BG;
-        v.window_fill = SURFACE;
+        v.window_fill = SURFACE2;
         v.extreme_bg_color = BG;
         v.faint_bg_color = SURFACE;
-        v.code_bg_color = SURFACE;
+        v.code_bg_color = SURFACE2;
         v.window_stroke = Stroke::new(1.0, BORDER);
         v.window_corner_radius = CornerRadius::same(8);
         v.menu_corner_radius = CornerRadius::same(6);
@@ -79,8 +80,8 @@ pub fn apply(ctx: &egui::Context) {
         w.noninteractive.corner_radius = r;
         w.noninteractive.expansion = 0.0;
 
-        w.inactive.bg_fill = SURFACE;
-        w.inactive.weak_bg_fill = SURFACE;
+        w.inactive.bg_fill = SURFACE2;
+        w.inactive.weak_bg_fill = SURFACE2;
         w.inactive.bg_stroke = Stroke::new(1.0, BORDER);
         w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
         w.inactive.corner_radius = r;
@@ -209,7 +210,7 @@ fn pill_colors(kind: PillKind, enabled: bool, hovered: bool) -> (Color32, Color3
         PillKind::Danger if hovered => (DANGER_HOVER, DANGER_HOVER, Color32::WHITE),
         PillKind::Danger => (DANGER, DANGER, Color32::WHITE),
         PillKind::Normal if hovered => (SURFACE3, SELECTED_BORDER, TEXT),
-        PillKind::Normal => (SURFACE, BORDER, TEXT),
+        PillKind::Normal => (SURFACE2, BORDER, TEXT),
     }
 }
 
@@ -256,72 +257,6 @@ fn styled_pill(ui: &mut Ui, icon: Icon, label: &str, kind: PillKind, enabled: bo
             galley,
             fg,
         );
-    }
-    resp
-}
-
-/// Action tile for the compact launcher: flat surface, thin border, balanced corners.
-pub fn tile(
-    ui: &mut Ui,
-    icon: Icon,
-    label: &str,
-    hint: &str,
-    size: Vec2,
-    enabled: bool,
-) -> Response {
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
-    if ui.is_rect_visible(rect) {
-        let p = ui.painter();
-        let hovered = enabled && resp.hovered();
-        let fill = if !enabled {
-            BG
-        } else if hovered {
-            SURFACE3
-        } else {
-            SURFACE
-        };
-        let border = if hovered { SELECTED_BORDER } else { BORDER };
-        p.rect_filled(rect, 8.0, fill);
-        p.rect_stroke(
-            rect,
-            8.0,
-            Stroke::new(1.0, border),
-            egui::StrokeKind::Inside,
-        );
-        let fg = if enabled { TEXT } else { DISABLED_TEXT };
-        let hint_fg = if enabled { MUTED } else { DISABLED_TEXT };
-        let ic_y = if hint.is_empty() { 0.39 } else { 0.34 };
-        let ic = Rect::from_center_size(
-            Pos2::new(rect.center().x, rect.min.y + size.y * ic_y),
-            Vec2::splat(22.0),
-        );
-        icons::paint(p, icon, ic, fg);
-        let inner = rect.shrink(8.0);
-        let text = ui.painter().with_clip_rect(inner);
-        let label_y = if hint.is_empty() { 0.71 } else { 0.65 };
-        fitted_line(
-            &text,
-            Pos2::new(rect.center().x, rect.min.y + size.y * label_y),
-            label,
-            inner.width(),
-            13.0,
-            fg,
-        );
-        if !hint.is_empty() {
-            fitted_line(
-                &text,
-                Pos2::new(rect.center().x, rect.min.y + size.y * 0.84),
-                hint,
-                inner.width(),
-                10.5,
-                hint_fg,
-            );
-        }
     }
     resp
 }

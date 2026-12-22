@@ -11,6 +11,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 
 pub(crate) const PREVIEW_MAX_W: u32 = 1280;
+pub(crate) const PREVIEW_DRAG_MAX_W: u32 = 854;
 pub(crate) const FILMSTRIP_THUMB_W: u32 = 160;
 const LIB_THUMB_MAX_W: u32 = 360;
 
@@ -26,6 +27,7 @@ struct SeekReq {
     job_id: u64,
     path: PathBuf,
     ms: u64,
+    max_w: u32,
 }
 
 #[derive(Clone)]
@@ -128,10 +130,22 @@ impl VideoWorker {
     }
 
     /// Latest-wins seek request: rapid scrubbing coalesces to the newest timestamp.
-    pub(crate) fn request_seek(&self, job_id: u64, path: PathBuf, ms: u64, ctx: &egui::Context) {
+    pub(crate) fn request_seek(
+        &self,
+        job_id: u64,
+        path: PathBuf,
+        ms: u64,
+        max_w: u32,
+        ctx: &egui::Context,
+    ) {
         if let Ok(mut st) = self.shared.0.lock() {
             st.ctx = Some(ctx.clone());
-            st.seek = Some(SeekReq { job_id, path, ms });
+            st.seek = Some(SeekReq {
+                job_id,
+                path,
+                ms,
+                max_w,
+            });
             self.shared.1.notify_one();
         }
     }
@@ -314,7 +328,7 @@ fn raster_to_color_image(img: &Raster) -> egui::ColorImage {
 }
 
 fn handle_seek(req: &SeekReq, tools: &Tools) -> WorkerMsg {
-    let image = decode_video_frame(&req.path, req.ms, PREVIEW_MAX_W, tools)
+    let image = decode_video_frame(&req.path, req.ms, req.max_w.max(320), tools)
         .map(|r| raster_to_color_image(&r));
     WorkerMsg::Frame {
         job_id: req.job_id,

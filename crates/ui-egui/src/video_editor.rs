@@ -11,7 +11,7 @@ use crate::trim_ffmpeg::{
     default_trimmed_path, extract_frame_png, find_ffmpeg, find_ffprobe, is_same_file,
     kept_duration_ms, merge_cuts, start_export,
 };
-use crate::video_worker::{VideoWorker, WorkerMsg};
+use crate::video_worker::{PREVIEW_DRAG_MAX_W, PREVIEW_MAX_W, VideoWorker, WorkerMsg};
 use crate::{UiApp, ask_save_path, theme};
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2};
 use screenit_engine::Session;
@@ -19,9 +19,11 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const FILMSTRIP_COUNT: usize = 14;
-const TIMELINE_H: f32 = 66.0;
-const HANDLE_W: f32 = 12.0;
+const FILMSTRIP_COUNT: usize = 16;
+const TIMELINE_H: f32 = 72.0;
+const HANDLE_W: f32 = 18.0;
+const HANDLE_PROTRUDE: f32 = 5.0;
+const DRAG_SEEK_MS: u64 = 90;
 const MIN_SEL_MS: u64 = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -39,7 +41,10 @@ pub(crate) struct VideoEditor {
     pub pos_ms: u64,
     pub playing: bool,
     last_tick: Instant,
+    last_seek_at: Instant,
     requested_ms: Option<u64>,
+    requested_hi_res: bool,
+    pending_hi_res: bool,
     skip_cuts: bool,
     sel_start_ms: u64,
     sel_end_ms: u64,
@@ -70,7 +75,10 @@ impl Default for VideoEditor {
             pos_ms: 0,
             playing: false,
             last_tick: Instant::now(),
+            last_seek_at: Instant::now(),
             requested_ms: None,
+            requested_hi_res: false,
+            pending_hi_res: false,
             skip_cuts: true,
             sel_start_ms: 0,
             sel_end_ms: 0,
@@ -134,7 +142,10 @@ impl VideoEditor {
         self.pos_ms = 0;
         self.playing = false;
         self.last_tick = Instant::now();
+        self.last_seek_at = Instant::now();
         self.requested_ms = Some(0);
+        self.requested_hi_res = true;
+        self.pending_hi_res = false;
         self.sel_start_ms = 0;
         self.sel_end_ms = 0;
         self.drag_mode = None;
@@ -151,7 +162,7 @@ impl VideoEditor {
 
         let p = PathBuf::from(path);
         worker.request_probe(self.job_id, p.clone(), ctx);
-        worker.request_seek(self.job_id, p, 0, ctx);
+        worker.request_seek(self.job_id, p, 0, PREVIEW_MAX_W, ctx);
         if known_duration_ms.is_some_and(|d| d > 1) {
             self.thumbs_requested = true;
             worker.request_filmstrip(
@@ -463,20 +474,91 @@ fn paint_cuts(
         } else {
             theme::DANGER.gamma_multiply(0.70)
         };
-        p.rect_filled(r, 2.0, col);
+        p.rect_filled(r, 3.0, col);
+        if r.width() >= 38.0 {
+            p.text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                "CUT",
+                egui::FontId::proportional(10.5),
+                Color32::from_white_alpha(230),
+            );
+        }
         p.line_segment(
             [Pos2::new(x0, track.min.y), Pos2::new(x0, track.max.y)],
-            Stroke::new(1.5, theme::TEXT.gamma_multiply(0.75)),
+            Stroke::new(1.5, theme::TEXT.gamma_multiply(0.85)),
         );
         p.line_segment(
             [Pos2::new(x1, track.min.y), Pos2::new(x1, track.max.y)],
-            Stroke::new(1.5, theme::TEXT.gamma_multiply(0.75)),
+            Stroke::new(1.5, theme::TEXT.gamma_multiply(0.85)),
         );
     }
     hovered_cut
 }
 
-fn paint_handles(p: &egui::Painter, track: Rect, ed: &VideoEditor) {
+fn hit_zones(track: Rect, ed: &VideoEditor) -> (Rect, Rect, f32, f32) {
+    let dur = ed.duration_ms.max(1) as f32;
+    let x_for = |ms: u64| track.min.x + (ms.min(ed.duration_ms) as f32 / dur) * track.width();
+    let sx = x_for(ed.sel_start_ms);
+    let ex = x_for(ed.sel_end_ms);
+    let pad_y = 8.0;
+    let start_zone = Rect::from_min_max(
+        Pos2::new(sx - HANDLE_W - 10.0, track.min.y - pad_y),
+        Pos2::new(sx + 6.0, track.max.y + pad_y),
+    );
+    let end_zone = Rect::from_min_max(
+        Pos2::new(ex - 6.0, track.min.y - pad_y),
+        Pos2::new(ex + HANDLE_W + 10.0, track.max.y + pad_y),
+    );
+    (start_zone, end_zone, sx, ex)
+}
+
+fn pick_drag_mode(origin: Pos2, track: Rect, ed: &VideoEditor) -> DragMode {
+    let dur = ed.duration_ms.max(1) as f32;
+    let px = track.min.x + (ed.pos_ms.min(ed.duration_ms) as f32 / dur) * track.width();
+    if origin.y < track.min.y + 2.0 && (origin.x - px).abs() <= 14.0 {
+        return DragMode::Playhead;
+    }
+    let (start_zone, end_zone, sx, _) = hit_zones(track, ed);
+    if !ed.has_selection() {
+        if origin.x < sx && start_zone.contains(origin) {
+            return DragMode::StartHandle;
+        }
+        if origin.x >= sx && end_zone.contains(origin) {
+            return DragMode::EndHandle;
+        }
+        return DragMode::Playhead;
+    }
+    if start_zone.contains(origin) {
+        DragMode::StartHandle
+    } else if end_zone.contains(origin) {
+        DragMode::EndHandle
+    } else {
+        DragMode::Playhead
+    }
+}
+
+fn paint_grip_tab(p: &egui::Painter, tab: Rect, color: Color32, active: bool) {
+    p.rect_filled(tab, 4.0, color);
+    let border = if active {
+        Stroke::new(1.5, Color32::WHITE)
+    } else {
+        Stroke::new(1.0, Color32::from_black_alpha(130))
+    };
+    p.rect_stroke(tab, 4.0, border, egui::StrokeKind::Inside);
+    let cx = tab.center().x;
+    for dx in [-2.5_f32, 2.5_f32] {
+        p.line_segment(
+            [
+                Pos2::new(cx + dx, tab.min.y + 18.0),
+                Pos2::new(cx + dx, tab.max.y - 18.0),
+            ],
+            Stroke::new(1.5, Color32::from_white_alpha(230)),
+        );
+    }
+}
+
+fn paint_handles(p: &egui::Painter, track: Rect, ed: &VideoEditor, hover: Option<Pos2>) {
     let dur = ed.duration_ms.max(1) as f32;
     let x_for = |ms: u64| track.min.x + (ms.min(ed.duration_ms) as f32 / dur) * track.width();
     let sx = x_for(ed.sel_start_ms);
@@ -488,7 +570,7 @@ fn paint_handles(p: &egui::Painter, track: Rect, ed: &VideoEditor) {
             Pos2::new(sx, track.min.y + 1.0),
             Pos2::new(ex, track.max.y - 1.0),
         );
-        p.rect_filled(sel, 2.0, theme::DANGER.gamma_multiply(0.28));
+        p.rect_filled(sel, 2.0, theme::DANGER.gamma_multiply(0.30));
         p.line_segment(
             [
                 Pos2::new(sx, track.min.y + 1.0),
@@ -503,48 +585,69 @@ fn paint_handles(p: &egui::Painter, track: Rect, ed: &VideoEditor) {
             ],
             Stroke::new(2.0, theme::SELECTED_BORDER),
         );
+        let span = ed.sel_end_ms.saturating_sub(ed.sel_start_ms);
+        if sel.width() >= 54.0 {
+            p.text(
+                sel.center(),
+                egui::Align2::CENTER_CENTER,
+                fmt_span(span),
+                egui::FontId::monospace(11.0),
+                Color32::WHITE,
+            );
+        }
     }
 
-    // Playhead stem (white).
+    // Playhead stem and draggable top cap in the ruler bar.
     p.line_segment(
         [
             Pos2::new(px, track.min.y - 4.0),
             Pos2::new(px, track.max.y + 4.0),
         ],
-        Stroke::new(2.0, theme::TEXT),
+        Stroke::new(2.0, Color32::WHITE),
     );
+    let cap = Rect::from_center_size(Pos2::new(px, track.min.y - 9.0), Vec2::new(12.0, 9.0));
+    p.rect_filled(cap, 3.0, Color32::WHITE);
 
-    // Green start tab (left side of start position).
+    let hover_mode = hover.map(|hp| pick_drag_mode(hp, track, ed));
+    let start_active = ed.drag_mode == Some(DragMode::StartHandle)
+        || (ed.drag_mode.is_none() && hover_mode == Some(DragMode::StartHandle));
+    let end_active = ed.drag_mode == Some(DragMode::EndHandle)
+        || (ed.drag_mode.is_none() && hover_mode == Some(DragMode::EndHandle));
+
     let start_tab = Rect::from_min_max(
-        Pos2::new(sx - HANDLE_W, track.min.y - 2.0),
-        Pos2::new(sx, track.max.y + 2.0),
+        Pos2::new(sx - HANDLE_W, track.min.y - HANDLE_PROTRUDE),
+        Pos2::new(sx, track.max.y + HANDLE_PROTRUDE),
     );
-    p.rect_filled(start_tab, 3.0, theme::HANDLE_IN);
-    p.line_segment(
-        [
-            Pos2::new(start_tab.center().x, start_tab.min.y + 14.0),
-            Pos2::new(start_tab.center().x, start_tab.max.y - 14.0),
-        ],
-        Stroke::new(1.5, Color32::WHITE),
+    paint_grip_tab(
+        p,
+        start_tab,
+        if start_active {
+            theme::HANDLE_IN_HOVER
+        } else {
+            theme::HANDLE_IN
+        },
+        start_active,
     );
 
-    // Red end tab (right side of end position).
     let end_tab = Rect::from_min_max(
-        Pos2::new(ex, track.min.y - 2.0),
-        Pos2::new(ex + HANDLE_W, track.max.y + 2.0),
+        Pos2::new(ex, track.min.y - HANDLE_PROTRUDE),
+        Pos2::new(ex + HANDLE_W, track.max.y + HANDLE_PROTRUDE),
     );
-    p.rect_filled(end_tab, 3.0, theme::HANDLE_OUT);
-    p.line_segment(
-        [
-            Pos2::new(end_tab.center().x, end_tab.min.y + 14.0),
-            Pos2::new(end_tab.center().x, end_tab.max.y - 14.0),
-        ],
-        Stroke::new(1.5, Color32::WHITE),
+    paint_grip_tab(
+        p,
+        end_tab,
+        if end_active {
+            theme::HANDLE_OUT_HOVER
+        } else {
+            theme::HANDLE_OUT
+        },
+        end_active,
     );
 }
 
 struct TimelineOutcome {
     scrubbed: bool,
+    drag_ended: bool,
     restore_cut: Option<usize>,
 }
 
@@ -557,41 +660,31 @@ fn apply_timeline_input(
 ) -> (TimelineOutcome, Option<String>) {
     let mut out = TimelineOutcome {
         scrubbed: false,
+        drag_ended: false,
         restore_cut: None,
     };
     let dur = ed.duration_ms.max(1) as f32;
-    let x_for = |ms: u64| track.min.x + (ms.min(ed.duration_ms) as f32 / dur) * track.width();
     let ms_for = |x: f32| {
         let f = ((x - track.min.x) / track.width().max(1.0)).clamp(0.0, 1.0);
         (f * dur).round() as u64
     };
-    let sx = x_for(ed.sel_start_ms);
-    let ex = x_for(ed.sel_end_ms);
-    let on_start = hover.is_some_and(|hp| {
-        hp.y >= track.min.y - 4.0
-            && hp.y <= track.max.y + 4.0
-            && hp.x >= sx - HANDLE_W - 3.0
-            && hp.x <= sx + 3.0
-    });
-    let on_end = hover.is_some_and(|hp| {
-        hp.y >= track.min.y - 4.0
-            && hp.y <= track.max.y + 4.0
-            && hp.x >= ex - 3.0
-            && hp.x <= ex + HANDLE_W + 3.0
-    });
+    let hover_mode = hover.map(|hp| pick_drag_mode(hp, track, ed));
+    let on_handle = matches!(
+        hover_mode,
+        Some(DragMode::StartHandle | DragMode::EndHandle)
+    );
     if ed.drag_mode.is_some() {
         resp.ctx.set_cursor_icon(CursorIcon::Grabbing);
-    } else if on_start || on_end {
+    } else if on_handle {
         resp.ctx.set_cursor_icon(CursorIcon::Grab);
     }
     if resp.drag_started() {
-        ed.drag_mode = Some(if on_start {
-            DragMode::StartHandle
-        } else if on_end {
-            DragMode::EndHandle
-        } else {
-            DragMode::Playhead
-        });
+        let origin = resp
+            .ctx
+            .input(|i| i.pointer.press_origin())
+            .or(hover)
+            .unwrap_or_else(|| track.center());
+        ed.drag_mode = Some(pick_drag_mode(origin, track, ed));
         ed.playing = false;
         out.scrubbed = true;
     }
@@ -604,10 +697,10 @@ fn apply_timeline_input(
     }
     if resp.drag_stopped() {
         ed.drag_mode = None;
+        out.drag_ended = true;
     }
     if resp.clicked()
-        && !on_start
-        && !on_end
+        && !on_handle
         && let Some(pos) = resp.interact_pointer_pos()
     {
         if let Some(idx) = hovered_cut {
@@ -617,10 +710,11 @@ fn apply_timeline_input(
             ed.snap_handles_to_playhead();
             ed.playing = false;
             out.scrubbed = true;
+            out.drag_ended = true;
         }
     }
     let tip = hovered_cut
-        .filter(|_| !on_start && !on_end)
+        .filter(|_| !on_handle)
         .and_then(|idx| ed.cuts.get(idx))
         .map(|c| {
             let dur_s = fmt_span(c.end_ms.saturating_sub(c.start_ms));
@@ -649,10 +743,10 @@ fn apply_timeline_drag(ed: &mut VideoEditor, m: u64) {
 fn draw_snagit_timeline(ui: &mut egui::Ui, ed: &mut VideoEditor) -> TimelineOutcome {
     let width = ui.available_width().max(180.0);
     let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(width, TIMELINE_H + 22.0), Sense::click_and_drag());
+        ui.allocate_exact_size(Vec2::new(width, TIMELINE_H + 28.0), Sense::click_and_drag());
     let track = Rect::from_min_max(
-        Pos2::new(rect.min.x + HANDLE_W, rect.min.y + 18.0),
-        Pos2::new(rect.max.x - HANDLE_W, rect.max.y - 4.0),
+        Pos2::new(rect.min.x + HANDLE_W + 2.0, rect.min.y + 22.0),
+        Pos2::new(rect.max.x - HANDLE_W - 2.0, rect.max.y - 6.0),
     );
     let dur = ed.duration_ms.max(1) as f32;
     let x_for = |ms: u64| track.min.x + (ms.min(ed.duration_ms) as f32 / dur) * track.width();
@@ -681,7 +775,7 @@ fn draw_snagit_timeline(ui: &mut egui::Ui, ed: &mut VideoEditor) -> TimelineOutc
     let hover = resp.hover_pos();
     paint_filmstrip(p, track, ed);
     let hovered_cut = paint_cuts(p, track, ed, hover);
-    paint_handles(p, track, ed);
+    paint_handles(p, track, ed, hover);
     let (out, tip) = apply_timeline_input(&resp, ed, track, hover, hovered_cut);
     if let Some(text) = tip {
         resp.on_hover_text(text);
@@ -700,7 +794,7 @@ impl UiApp {
         self.video_editor
             .open(path, duration_ms, &self.video_worker, ctx);
         self.enter_view(ctx, crate::View::Editor);
-        self.status = "Drag the green or red handle on the timeline to cut a section".to_string();
+        self.status = "Drag green/red handle to cut · Click a cut to restore · I/O mark range".into();
     }
 
     pub(crate) fn video_shortcuts(&mut self, ctx: &egui::Context) {
@@ -758,6 +852,18 @@ impl UiApp {
                     play_req = Some(false);
                     seek_req = true;
                 }
+                egui::Key::I => {
+                    self.video_editor.sel_start_ms = self.video_editor.pos_ms;
+                    if self.video_editor.sel_end_ms < self.video_editor.sel_start_ms {
+                        self.video_editor.sel_end_ms = self.video_editor.sel_start_ms;
+                    }
+                }
+                egui::Key::O => {
+                    self.video_editor.sel_end_ms = self.video_editor.pos_ms;
+                    if self.video_editor.sel_start_ms > self.video_editor.sel_end_ms {
+                        self.video_editor.sel_start_ms = self.video_editor.sel_end_ms;
+                    }
+                }
                 egui::Key::Delete => self.video_editor.cut_selection(),
                 egui::Key::Escape => self.video_editor.snap_handles_to_playhead(),
                 _ => {}
@@ -775,10 +881,13 @@ impl UiApp {
         }
         if seek_req {
             self.video_editor.requested_ms = Some(self.video_editor.pos_ms);
+            self.video_editor.requested_hi_res = true;
+            self.video_editor.last_seek_at = Instant::now();
             self.video_worker.request_seek(
                 self.video_editor.job_id,
                 PathBuf::from(&self.video_editor.path),
                 self.video_editor.pos_ms,
+                PREVIEW_MAX_W,
                 ctx,
             );
         }
@@ -872,10 +981,10 @@ impl UiApp {
                     .size(12.0)
                     .color(theme::TEXT),
                 );
-                if theme::danger_pill(ui, Icon::Scissors, "Cut", true).clicked() {
+                if theme::danger_pill(ui, Icon::Scissors, "Cut Out", true).clicked() {
                     self.video_editor.cut_selection();
                 }
-                if theme::pill(ui, Icon::Crop, "Keep only", false).clicked() {
+                if theme::pill(ui, Icon::Crop, "Keep Only", false).clicked() {
                     self.video_editor.keep_only_selection();
                 }
                 if theme::icon_button(ui, Icon::Close, "Cancel selection (Esc)", false, 26.0)
@@ -890,7 +999,12 @@ impl UiApp {
         let outcome = draw_snagit_timeline(ui, &mut self.video_editor);
         if outcome.scrubbed {
             play_at = None;
-            pause = true;
+            if was_playing {
+                pause = true;
+            }
+        }
+        if outcome.drag_ended {
+            self.video_editor.pending_hi_res = true;
         }
         if let Some(idx) = outcome.restore_cut {
             self.video_editor.restore_cut(idx);
@@ -906,10 +1020,12 @@ impl UiApp {
         }
 
         let want = self.video_editor.pos_ms;
+        let dragging = self.video_editor.drag_mode.is_some();
         let stale = self
             .video_editor
             .requested_ms
             .is_none_or(|r| r.abs_diff(want) >= 33);
+        let upgrade_hi = self.video_editor.pending_hi_res && !dragging;
         if self.video_editor.playing {
             ctx.request_repaint_after(Duration::from_millis(33));
         }
@@ -921,12 +1037,28 @@ impl UiApp {
         } else if pause {
             let _ = self.session.dispatch("video.audio.pause", &json!({}));
         }
-        if stale && self.video_editor.is_open() {
+        let drag_ok = !dragging
+            || self.video_editor.last_seek_at.elapsed() >= Duration::from_millis(DRAG_SEEK_MS);
+        if dragging && stale && !drag_ok {
+            ctx.request_repaint_after(Duration::from_millis(DRAG_SEEK_MS));
+        }
+        if self.video_editor.is_open()
+            && ((stale && drag_ok) || (upgrade_hi && !self.video_editor.requested_hi_res))
+        {
+            let max_w = if dragging {
+                PREVIEW_DRAG_MAX_W
+            } else {
+                PREVIEW_MAX_W
+            };
             self.video_editor.requested_ms = Some(want);
+            self.video_editor.requested_hi_res = !dragging;
+            self.video_editor.pending_hi_res = false;
+            self.video_editor.last_seek_at = Instant::now();
             self.video_worker.request_seek(
                 self.video_editor.job_id,
                 PathBuf::from(&self.video_editor.path),
                 want,
+                max_w,
                 ctx,
             );
         }

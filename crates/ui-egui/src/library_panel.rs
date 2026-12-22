@@ -208,6 +208,7 @@ impl UiApp {
                 _ => {
                     self.thumbs.remove(&id);
                     self.thumb_pending.remove(&id);
+                    self.recent_cache.1 = None;
                     self.run("library.delete", json!({"id": id}));
                 }
             }

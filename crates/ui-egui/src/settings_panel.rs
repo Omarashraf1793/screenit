@@ -141,12 +141,18 @@ fn sidebar_item(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Respons
         let hovered = resp.hovered();
         if selected {
             p.rect_filled(rect, 6.0, theme::SELECTED_BG);
-            p.rect_stroke(
-                rect,
-                6.0,
-                egui::Stroke::new(1.0, theme::SELECTED_BORDER),
-                egui::StrokeKind::Inside,
-            );
+            let bar = if screenit_i18n::is_rtl() {
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.max.x - 3.0, rect.min.y + 6.0),
+                    egui::pos2(rect.max.x, rect.max.y - 6.0),
+                )
+            } else {
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.min.x, rect.min.y + 6.0),
+                    egui::pos2(rect.min.x + 3.0, rect.max.y - 6.0),
+                )
+            };
+            p.rect_filled(bar, 2.0, theme::ACCENT);
         } else if hovered {
             p.rect_filled(rect, 6.0, theme::SURFACE3);
         }
@@ -227,15 +233,19 @@ impl UiApp {
             .frame(theme::panel_frame(theme::BG, 24))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    theme::card_frame(18).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.with_layout(crate::column_layout(), |ui| match tab {
-                            Tab::General => self.general_form(ui, &mut s),
-                            Tab::Recording => self.recording_form(ui, &mut s),
-                            Tab::Ocr => self.ocr_form(ui, &mut s),
-                            Tab::Speech => self.speech_form(ui, &mut s),
-                            Tab::Privacy => privacy_form(ui, &mut s),
-                            Tab::Updates => self.updates_form(ui, &mut s),
+                    let max_w = ui.available_width().min(820.0);
+                    ui.vertical_centered(|ui| {
+                        ui.set_max_width(max_w);
+                        theme::card_frame(22).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.with_layout(crate::column_layout(), |ui| match tab {
+                                Tab::General => self.general_form(ui, &mut s),
+                                Tab::Recording => self.recording_form(ui, &mut s),
+                                Tab::Ocr => self.ocr_form(ui, &mut s),
+                                Tab::Speech => self.speech_form(ui, &mut s),
+                                Tab::Privacy => privacy_form(ui, &mut s),
+                                Tab::Updates => self.updates_form(ui, &mut s),
+                            });
                         });
                     });
                 });

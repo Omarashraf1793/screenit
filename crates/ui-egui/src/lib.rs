@@ -131,14 +131,14 @@ pub(crate) enum View {
     About,
 }
 
-const COMPACT_SIZE: [f32; 2] = [560.0, 292.0];
+const COMPACT_SIZE: [f32; 2] = [580.0, 308.0];
 const EDITOR_SIZE: [f32; 2] = [1280.0, 820.0];
 const TUTORIAL_SIZE: [f32; 2] = [960.0, 760.0];
 
-/// Editor, library and tutorial screens can be resized and maximized. The capture window,
-/// settings and about stay a fixed size (Windows 11 draws a dimmed maximize square otherwise).
+/// Every workspace view (editor, library, tutorial, settings, about) can stay resized and
+/// maximized so opening Settings from a fullscreen/maximized editor never shrinks the window.
 fn view_can_grow(view: View) -> bool {
-    matches!(view, View::Editor | View::Library | View::Tutorial)
+    view != View::Compact
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -214,6 +214,7 @@ pub struct UiApp {
     pub(crate) thumb_pending: std::collections::HashSet<u64>,
     pub(crate) capture_mode: CaptureMode,
     pub(crate) recent_open: bool,
+    pub(crate) recent_cache: (u64, Option<Instant>, Vec<Value>),
     pub(crate) video_editor: video_editor::VideoEditor,
     pub(crate) video_worker: video_worker::VideoWorker,
     /// Physical window position to return to after a capture / when leaving the tray.
@@ -318,6 +319,7 @@ impl UiApp {
             thumb_pending: std::collections::HashSet::new(),
             capture_mode: CaptureMode::AllInOne,
             recent_open: true,
+            recent_cache: (0, None, Vec::new()),
             video_editor: video_editor::VideoEditor::default(),
             video_worker,
             polish: Default::default(),
@@ -436,6 +438,14 @@ impl UiApp {
                 View::Editor => {
                     let [w, h] = EDITOR_SIZE;
                     let (w, h) = screenit_platform::window::fit_points(w, h);
+                    let _ = screenit_platform::window::set_client_size(w, h);
+                }
+                View::Settings => {
+                    let (w, h) = screenit_platform::window::fit_points(1040.0, 720.0);
+                    let _ = screenit_platform::window::set_client_size(w, h);
+                }
+                View::About => {
+                    let (w, h) = screenit_platform::window::fit_points(760.0, 580.0);
                     let _ = screenit_platform::window::set_client_size(w, h);
                 }
                 _ => {}
@@ -1180,7 +1190,7 @@ impl eframe::App for UiApp {
                     .show(ui, |ui| self.status_bar(ui));
                 if self.recent_open {
                     egui::Panel::bottom("recent")
-                        .frame(bar(theme::SURFACE))
+                        .frame(theme::panel_frame(theme::SURFACE, 8))
                         .show(ui, |ui| self.recent_tray(ui, &ctx));
                 }
                 if self.update_strip_wanted() {
@@ -1359,8 +1369,8 @@ mod view_tests {
     fn the_tutorial_screen_can_be_maximized() {
         assert!(view_can_grow(View::Tutorial));
         assert!(view_can_grow(View::Editor) && view_can_grow(View::Library));
+        assert!(view_can_grow(View::Settings) && view_can_grow(View::About));
         assert!(!view_can_grow(View::Compact));
-        assert!(!view_can_grow(View::Settings) && !view_can_grow(View::About));
     }
 
     #[test]

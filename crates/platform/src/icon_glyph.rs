@@ -1,5 +1,5 @@
 //! The screenIt mark, drawn as pixels so the taskbar, window and tray can share one picture.
-//! A calm matte teal disc, a soft light lens and a slate-teal centre. No bundled image file.
+//! A crisp studio-blue disc, a bright lens ring and an azure centre. No bundled image file.
 
 /// RGBA (unmultiplied) for a square icon of side `n`.
 pub fn rgba(n: u32) -> Vec<u8> {
@@ -15,13 +15,13 @@ pub fn rgba(n: u32) -> Vec<u8> {
             let dy = y as f32 - c;
             let r = (dx * dx + dy * dy).sqrt();
             let (px, a) = if r <= pupil {
-                ([59, 122, 140], 255)
+                ([59, 140, 232], 255)
             } else if r <= hole {
-                ([236, 238, 242], 255)
+                ([242, 244, 248], 255)
             } else if r <= outer - 1.0 {
-                ([46, 111, 128], 255)
+                ([31, 122, 224], 255)
             } else if r < outer {
-                ([46, 111, 128], ((outer - r) * 255.0) as u8)
+                ([31, 122, 224], ((outer - r) * 255.0) as u8)
             } else {
                 ([0, 0, 0], 0)
             };

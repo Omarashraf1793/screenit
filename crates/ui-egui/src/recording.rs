@@ -223,6 +223,7 @@ impl UiApp {
                     self.saved_to(&format!("Recorded {}{audio} ·", fmt_time(ms)), &path);
                     self.thumbs.clear();
                     self.thumb_pending.clear();
+                    self.recent_cache.1 = None;
                     self.open_video_in_editor(ctx, &path, Some(ms));
                     self.status = format!(
                         "Recorded {}{audio} — drag green/red handles to cut",

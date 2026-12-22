@@ -101,7 +101,7 @@ impl UiApp {
     pub(crate) fn capture_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let rect = ui.max_rect();
         let rtl = screenit_i18n::is_rtl();
-        let rail_w = 132.0_f32.min(rect.width() * 0.35);
+        let rail_w = 140.0_f32.min(rect.width() * 0.35);
         let (rail, body) = if rtl {
             let split = rect.max.x - rail_w;
             (
@@ -922,17 +922,27 @@ impl UiApp {
     }
 
     /// Snagit-style collapsible horizontal Recent Captures tray pinned at the bottom of Editor.
+    /// Entries are cached briefly so rapid timeline handle dragging never stalls on `library.list`.
     pub(crate) fn recent_tray(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let entries: Vec<serde_json::Value> = self
-            .session
-            .dispatch("library.list", &json!({}))
-            .ok()
-            .and_then(|v| v.get("entries").cloned())
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default()
-            .into_iter()
-            .take(12)
-            .collect();
+        let stale = self.recent_cache.0 != self.doc_rev
+            || self
+                .recent_cache
+                .1
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(1500));
+        if stale {
+            let fresh: Vec<serde_json::Value> = self
+                .session
+                .dispatch("library.list", &json!({}))
+                .ok()
+                .and_then(|v| v.get("entries").cloned())
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default()
+                .into_iter()
+                .take(14)
+                .collect();
+            self.recent_cache = (self.doc_rev, Some(std::time::Instant::now()), fresh);
+        }
+        let entries = self.recent_cache.2.clone();
         let mut open_id: Option<u64> = None;
         crate::h_row(ui, |ui| {
             theme::caption(ui, "Recent Captures");
@@ -992,23 +1002,23 @@ impl UiApp {
         id: u64,
         active: bool,
     ) -> egui::Response {
-        let size = Vec2::new(88.0, 54.0);
+        let size = Vec2::new(96.0, 58.0);
         let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
         if ui.is_rect_visible(rect) {
             let p = ui.painter();
             let hovered = resp.hovered();
-            let (fill, border) = if active {
-                (theme::SELECTED_BG, SELECTED_BORDER)
+            let (fill, border, bw) = if active {
+                (theme::SELECTED_BG, theme::ACCENT, 2.0)
             } else if hovered {
-                (theme::SURFACE3, SELECTED_BORDER)
+                (theme::SURFACE3, SELECTED_BORDER, 1.0)
             } else {
-                (SURFACE, BORDER)
+                (theme::SURFACE2, BORDER, 1.0)
             };
             p.rect_filled(rect, 6.0, fill);
             p.rect_stroke(
                 rect,
                 6.0,
-                Stroke::new(1.0, border),
+                Stroke::new(bw, border),
                 egui::StrokeKind::Inside,
             );
             let inner = rect.shrink(3.0);
@@ -1141,12 +1151,18 @@ fn rail_mode_button(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) 
         let hovered = resp.hovered();
         if selected {
             p.rect_filled(rect, 6.0, theme::SELECTED_BG);
-            p.rect_stroke(
-                rect,
-                6.0,
-                Stroke::new(1.0, SELECTED_BORDER),
-                egui::StrokeKind::Inside,
-            );
+            let bar = if screenit_i18n::is_rtl() {
+                Rect::from_min_max(
+                    Pos2::new(rect.max.x - 3.0, rect.min.y + 6.0),
+                    Pos2::new(rect.max.x, rect.max.y - 6.0),
+                )
+            } else {
+                Rect::from_min_max(
+                    Pos2::new(rect.min.x, rect.min.y + 6.0),
+                    Pos2::new(rect.min.x + 3.0, rect.max.y - 6.0),
+                )
+            };
+            p.rect_filled(bar, 2.0, ACCENT);
         } else if hovered {
             p.rect_filled(rect, 6.0, theme::SURFACE3);
         }
@@ -1184,7 +1200,15 @@ fn compact_action(ui: &mut egui::Ui, icon: Icon, label: &str, size: Vec2) -> egu
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let hovered = resp.hovered();
-        p.rect_filled(rect, 6.0, if hovered { theme::SURFACE3 } else { SURFACE });
+        p.rect_filled(
+            rect,
+            6.0,
+            if hovered {
+                theme::SURFACE3
+            } else {
+                theme::SURFACE2
+            },
+        );
         p.rect_stroke(
             rect,
             6.0,
@@ -1232,6 +1256,12 @@ fn capture_cta_button(
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         p.rect_filled(rect, 8.0, if resp.hovered() { hover_bg } else { bg });
+        p.rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(1.0, Color32::from_white_alpha(28)),
+            egui::StrokeKind::Inside,
+        );
         let font = egui::FontId::proportional(15.0);
         let galley = p.layout_no_wrap(label.to_owned(), font, Color32::WHITE);
         let icon_sz = 18.0;
