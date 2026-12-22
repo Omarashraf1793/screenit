@@ -179,13 +179,14 @@ fn summary(v: &Value) -> String {
 impl UiApp {
     /// Whether the polish bar has anything to show for the loaded video.
     pub(crate) fn polish_wanted(&self) -> bool {
-        self.video.is_some()
+        self.video_editor.is_open()
     }
 
     pub(crate) fn polish_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let Some(path) = self.video.as_ref().map(|v| v.path.clone()) else {
+        if !self.video_editor.is_open() {
             return;
-        };
+        }
+        let path = self.video_editor.path.clone();
         if self.polish.checked != path {
             self.polish.checked = path.clone();
             self.polish.events = self
@@ -434,7 +435,7 @@ impl UiApp {
                 Some(v) => {
                     // Show the result straight away; the original stays in the Library.
                     let v = v.to_string();
-                    self.open_video_file(&v);
+                    self.open_video_in_editor(ctx, &v, None);
                     format!("Video saved and opened: {v}")
                 }
                 None => {

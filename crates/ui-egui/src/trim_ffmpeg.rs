@@ -324,13 +324,24 @@ pub(crate) fn probe_with_ffprobe(ffprobe: &Path, video: &Path) -> Option<ProbeIn
 }
 
 /// Extract a single preview frame as PNG via `ffmpeg` and decode it to `Raster`.
-pub(crate) fn extract_frame_png(ffmpeg: &Path, video: &Path, ms: u64) -> Result<Raster, String> {
-    let out = command_no_window(ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error", "-ss"])
+/// When `max_width` is set, downscales inside `ffmpeg` to keep preview memory and GPU load low.
+pub(crate) fn extract_frame_png(
+    ffmpeg: &Path,
+    video: &Path,
+    ms: u64,
+    max_width: Option<u32>,
+) -> Result<Raster, String> {
+    let mut cmd = command_no_window(ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-ss"])
         .arg(fmt_secs(ms))
         .arg("-i")
         .arg(video)
-        .args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"])
+        .args(["-frames:v", "1"]);
+    if let Some(w) = max_width.filter(|&w| w >= 16) {
+        cmd.arg("-vf").arg(format!("scale='min({w},iw)':-2"));
+    }
+    let out = cmd
+        .args(["-f", "image2pipe", "-vcodec", "png", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -346,6 +357,16 @@ pub(crate) fn extract_frame_png(ffmpeg: &Path, video: &Path, ms: u64) -> Result<
         });
     }
     screenit_codecs::decode(&out.stdout).map_err(|e| format!("Failed to decode frame: {e}"))
+}
+
+/// Downscale `src` so its width does not exceed `max_w`, preserving aspect ratio.
+pub(crate) fn resize_max_width(src: Raster, max_w: u32) -> Raster {
+    if max_w < 16 || src.width() <= max_w {
+        return src;
+    }
+    let h = ((u64::from(src.height()) * u64::from(max_w)) / u64::from(src.width().max(1))).max(1)
+        as u32;
+    screenit_algo::resize(&src, max_w, h).unwrap_or(src)
 }
 
 pub(crate) fn start_export(req: ExportRequest) -> ExportJob {

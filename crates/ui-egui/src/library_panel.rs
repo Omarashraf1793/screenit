@@ -1,80 +1,15 @@
-//! Library view (captures grouped by day with thumbnails) and the video transport bar.
+//! Library view (captures grouped by day with async thumbnails loaded via `VideoWorker`).
 
 use crate::icons::{self, Icon};
+use crate::video_worker::LibThumbReq;
 use crate::{UiApp, View, theme};
 use eframe::egui;
 use serde_json::{Value, json};
-use std::time::Instant;
-
-pub(crate) struct VideoPlayer {
-    pub path: String,
-    pub duration_ms: u64,
-    pub pos_ms: u64,
-    pub playing: bool,
-    pub last_tick: Instant,
-    shown_ms: Option<u64>,
-}
-
-impl VideoPlayer {
-    pub(crate) fn new(path: String, duration_ms: u64) -> Self {
-        Self {
-            path,
-            duration_ms: duration_ms.max(1),
-            pos_ms: 0,
-            playing: false,
-            last_tick: Instant::now(),
-            shown_ms: None,
-        }
-    }
-
-    /// Advance the playhead by wall-clock time while playing; stops at the end.
-    pub(crate) fn tick(&mut self, now: Instant) {
-        if self.playing {
-            let dt = now.saturating_duration_since(self.last_tick).as_millis() as u64;
-            self.pos_ms += dt;
-            if self.pos_ms >= self.duration_ms {
-                self.pos_ms = self.duration_ms - 1;
-                self.playing = false;
-            }
-        }
-        self.last_tick = now;
-    }
-}
+use std::path::PathBuf;
 
 /// Thumbnail box in logical points.
 const THUMB_W: f32 = 220.0;
 const THUMB_H: f32 = 138.0;
-
-fn load_thumb(app: &UiApp, e: &Value) -> Option<egui::ColorImage> {
-    if e["kind"].as_str() == Some("text") {
-        return None;
-    }
-    let path = std::path::PathBuf::from(e["path"].as_str()?);
-    let img = if e["kind"].as_str() == Some("video") {
-        app.session
-            .services
-            .video
-            .clone()?
-            .frame_at(&path, 0)
-            .ok()?
-    } else if screenit_format::is_project(&path) {
-        screenit_compose::flatten(&screenit_format::load(&path).ok()?)
-    } else {
-        screenit_codecs::decode(&std::fs::read(&path).ok()?).ok()?
-    };
-    let k = (THUMB_W * 2.0 / img.width().max(1) as f32)
-        .min(THUMB_H * 2.0 / img.height().max(1) as f32)
-        .min(1.0);
-    let (w, h) = (
-        ((img.width() as f32 * k) as u32).max(1),
-        ((img.height() as f32 * k) as u32).max(1),
-    );
-    let small = screenit_algo::resize(&img, w, h).ok()?;
-    Some(egui::ColorImage::from_rgba_unmultiplied(
-        [w as usize, h as usize],
-        small.data(),
-    ))
-}
 
 /// Local calendar day and clock time of a unix timestamp.
 pub(crate) fn day_and_time(secs: i64) -> (String, String) {
@@ -103,7 +38,33 @@ pub(crate) fn group_by_day(entries: &[Value]) -> Vec<(String, Vec<&Value>)> {
 }
 
 impl UiApp {
-    /// Full library view: captures grouped by day, newest first, with thumbnails and capture time.
+    /// Enqueue an async thumbnail decode for a library or Recent Captures entry.
+    pub(crate) fn queue_thumb(&mut self, e: &Value, ctx: &egui::Context) {
+        let id = e["id"].as_u64().unwrap_or(0);
+        if id == 0 || self.thumbs.contains_key(&id) || self.thumb_pending.contains(&id) {
+            return;
+        }
+        if e["kind"].as_str() == Some("text") {
+            self.thumbs.insert(id, None);
+            return;
+        }
+        let Some(p) = e["path"].as_str() else {
+            self.thumbs.insert(id, None);
+            return;
+        };
+        let is_video = e["kind"].as_str() == Some("video");
+        self.thumb_pending.insert(id);
+        self.video_worker.request_lib_thumb(
+            LibThumbReq {
+                id,
+                path: PathBuf::from(p),
+                is_video,
+            },
+            ctx,
+        );
+    }
+
+    /// Full library view: captures grouped by day, newest first, with async thumbnails.
     pub(crate) fn library_view(&mut self, ui: &mut egui::Ui) {
         let params = if self.lib_query.is_empty() {
             json!({})
@@ -120,7 +81,7 @@ impl UiApp {
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(screenit_i18n::t("lib.title"))
-                    .size(24.0)
+                    .size(22.0)
                     .strong(),
             );
             ui.label(
@@ -170,7 +131,6 @@ impl UiApp {
             });
         }
         let mut action: Option<(&'static str, u64)> = None;
-        let mut budget = 4; // thumbnails decoded per frame, to keep the UI responsive
         let ctx = ui.ctx().clone();
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -178,7 +138,7 @@ impl UiApp {
                 for (day, items) in group_by_day(&entries) {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(day).size(15.0).strong());
+                        ui.label(egui::RichText::new(day).size(14.5).strong());
                         ui.label(
                             egui::RichText::new(format!("{}", items.len()))
                                 .size(12.0)
@@ -186,7 +146,6 @@ impl UiApp {
                         );
                     });
                     ui.add_space(4.0);
-                    // Whole rows that fit the width, so cards never run off to the right.
                     let gap = 14.0;
                     let cols =
                         (((ui.available_width() + gap) / (THUMB_W + gap)).floor() as usize).max(1);
@@ -195,35 +154,18 @@ impl UiApp {
                             ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
                             for e in row.iter().copied() {
                                 let id = e["id"].as_u64().unwrap_or(0);
-                                if !self.thumbs.contains_key(&id) {
-                                    if budget == 0 {
-                                        ctx.request_repaint();
-                                    } else {
-                                        budget -= 1;
-                                        let tex = load_thumb(self, e).map(|ci| {
-                                            ctx.load_texture(
-                                                format!("thumb-{id}"),
-                                                ci,
-                                                egui::TextureOptions::LINEAR,
-                                            )
-                                        });
-                                        self.thumbs.insert(id, tex);
-                                    }
-                                }
+                                self.queue_thumb(e, &ctx);
                                 ui.push_id(id, |ui| {
                                     let resp = self.card(ui, e, id);
                                     if resp.clicked() {
                                         action = Some(("open", id));
                                     }
-                                    // A stable id (push_id) so the right-click still belongs to this
-                                    // card when the wrapped row shifts. The menu is a foreground
-                                    // popup, so the scroll area does not clip it away.
                                     resp.context_menu(|ui| {
-                                        ui.set_min_width(180.0);
+                                        ui.set_min_width(170.0);
                                         if e["kind"].as_str() == Some("video")
-                                            && ui.button("Trim / Cut Video").clicked()
+                                            && ui.button("Open & Trim").clicked()
                                         {
-                                            action = Some(("trim", id));
+                                            action = Some(("open", id));
                                             ui.close();
                                         }
                                         if ui.button(screenit_i18n::t("lib.copy")).clicked() {
@@ -236,10 +178,8 @@ impl UiApp {
                                         }
                                         if ui
                                             .button(
-                                                egui::RichText::new(screenit_i18n::t(
-                                                    "lib.remove",
-                                                ))
-                                                .color(theme::DANGER_HOVER),
+                                                egui::RichText::new(screenit_i18n::t("lib.remove"))
+                                                    .color(theme::DANGER_HOVER),
                                             )
                                             .clicked()
                                         {
@@ -256,16 +196,7 @@ impl UiApp {
             });
         if let Some((what, id)) = action {
             match what {
-                "open" => self.open_library_entry(id, &entries, ui.ctx()),
-                "trim" => {
-                    if let Some(path) = entries
-                        .iter()
-                        .find(|e| e["id"].as_u64() == Some(id))
-                        .and_then(|e| e["path"].as_str())
-                    {
-                        self.open_trim_view(ui.ctx(), path);
-                    }
-                }
+                "open" => self.open_library_entry(id, &entries, &ctx),
                 "copy" => {
                     if self
                         .run("library.share", json!({"id": id, "mode": "clipboard"}))
@@ -276,41 +207,19 @@ impl UiApp {
                 }
                 _ => {
                     self.thumbs.remove(&id);
+                    self.thumb_pending.remove(&id);
                     self.run("library.delete", json!({"id": id}));
                 }
             }
         }
     }
 
-    /// Stop playback audio and open `path` in the dedicated Trim / Cut Video view.
-    pub(crate) fn open_trim_view(&mut self, ctx: &egui::Context, path: &str) {
-        let _ = self.session.dispatch("video.audio.stop", &json!({}));
-        if let Some(v) = self.video.as_mut() {
-            v.playing = false;
-        }
-        self.trim.open(path, &mut self.session);
-        self.enter_view(ctx, View::Trim);
-    }
-
-    /// Load a video file into the editor and its transport bar.
-    pub(crate) fn open_video_file(&mut self, path: &str) {
-        match self.session.dispatch("video.probe", &json!({"path": path})) {
-            Ok(info) => {
-                let d = info["duration_ms"].as_u64().unwrap_or(0);
-                self.video = Some(VideoPlayer::new(path.to_string(), d));
-                self.view = View::Editor;
-                self.status = "Video loaded: use the transport bar to scrub or play".into();
-            }
-            Err(err) => self.status = format!("video.probe: {err}"),
-        }
-    }
-
-    fn open_library_entry(&mut self, id: u64, entries: &[Value], ctx: &egui::Context) {
+    pub(crate) fn open_library_entry(&mut self, id: u64, entries: &[Value], ctx: &egui::Context) {
         let Some(e) = entries.iter().find(|e| e["id"].as_u64() == Some(id)) else {
             return;
         };
         if e["kind"].as_str() == Some("text") {
-            self.video = None;
+            self.video_editor.close(&mut self.session);
             let body = e["body"].as_str().unwrap_or("").to_string();
             self.reading = Some(screenit_i18n::display(&body));
             self.enter_view(ctx, View::Editor);
@@ -320,11 +229,11 @@ impl UiApp {
         self.reading = None;
         if e["kind"].as_str() == Some("video") {
             let path = e["path"].as_str().unwrap_or_default().to_string();
-            self.open_video_file(&path);
+            self.open_video_in_editor(ctx, &path, None);
         } else if self.run("library.open", json!({"id": id})).is_some() {
-            self.video = None;
+            self.video_editor.close(&mut self.session);
             self.fit = true;
-            self.view = View::Editor;
+            self.enter_view(ctx, View::Editor);
             self.status = "Opened from library".into();
         }
     }
@@ -346,7 +255,7 @@ impl UiApp {
         });
     }
 
-    /// One library card: rounded thumbnail, capture time and title; accent border on hover.
+    /// One library card: rounded thumbnail, capture time and title.
     fn card(&self, ui: &mut egui::Ui, e: &Value, id: u64) -> egui::Response {
         let size = egui::vec2(THUMB_W, THUMB_H + 48.0);
         let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
@@ -378,10 +287,10 @@ impl UiApp {
             egui::StrokeKind::Inside,
         );
         let thumb = egui::Rect::from_min_size(rect.min, egui::vec2(THUMB_W, THUMB_H)).shrink(6.0);
-        p.rect_filled(thumb, 6.0, theme::CANVAS);
+        p.rect_filled(thumb, 6.0, theme::BG);
         if let Some(Some(t)) = self.thumbs.get(&id) {
             let ts = t.size_vec2();
-            let k = (thumb.width() / ts.x).min(thumb.height() / ts.y);
+            let k = (thumb.width() / ts.x.max(1.0)).min(thumb.height() / ts.y.max(1.0));
             let r = egui::Rect::from_center_size(thumb.center(), ts * k);
             p.image(
                 t.id(),
@@ -417,11 +326,11 @@ impl UiApp {
             p.galley(origin, galley, theme::TEXT);
         } else if e["kind"].as_str() == Some("video") {
             let c = thumb.center();
-            p.circle_filled(c, 20.0, egui::Color32::from_black_alpha(150));
+            p.circle_filled(c, 19.0, egui::Color32::from_black_alpha(150));
             icons::paint(
                 p,
                 Icon::Play,
-                egui::Rect::from_center_size(c + egui::vec2(2.0, 0.0), egui::Vec2::splat(16.0)),
+                egui::Rect::from_center_size(c + egui::vec2(2.0, 0.0), egui::Vec2::splat(15.0)),
                 egui::Color32::WHITE,
             );
         }
@@ -454,132 +363,11 @@ impl UiApp {
         );
         resp.on_hover_text(title)
     }
-
-    /// Transport bar for the loaded video: play/pause, scrubber, frame export.
-    /// The picture comes from `video.frame`; the sound is a separate `video.audio.*` player so
-    /// seeking a frame does not move the audio clock.
-    pub(crate) fn video_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let Some(v) = self.video.as_mut() else { return };
-        let was_playing = v.playing;
-        v.tick(Instant::now());
-        let mut pos = v.pos_ms;
-        let mut close = false;
-        let mut open_trim = false;
-        let mut play_at: Option<u64> = None;
-        let mut pause = was_playing && !v.playing;
-        let (path, duration_ms) = (v.path.clone(), v.duration_ms);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let (icon, tip) = if v.playing {
-                (Icon::Pause, "Pause")
-            } else {
-                (Icon::Play, "Play")
-            };
-            if theme::pill(ui, icon, tip, true).clicked() {
-                if v.pos_ms + 1 >= v.duration_ms {
-                    v.pos_ms = 0;
-                }
-                v.playing = !v.playing;
-                if v.playing {
-                    play_at = Some(v.pos_ms);
-                    pause = false;
-                } else {
-                    pause = true;
-                }
-            }
-            let max = v.duration_ms - 1;
-            let slider_w = (ui.available_width() - 310.0).max(120.0);
-            if ui
-                .add_sized(
-                    [slider_w, 24.0],
-                    egui::Slider::new(&mut pos, 0..=max).show_value(false),
-                )
-                .changed()
-            {
-                v.pos_ms = pos;
-                v.playing = false;
-                play_at = None;
-                pause = true;
-            }
-            ui.label(
-                egui::RichText::new(format!(
-                    "{} / {}",
-                    fmt_clock_short(v.pos_ms),
-                    fmt_clock_short(duration_ms)
-                ))
-                .monospace()
-                .size(12.0)
-                .color(theme::MUTED),
-            );
-            ui.with_layout(crate::far_layout(), |ui| {
-                if theme::icon_button(ui, Icon::Close, "Close video", false, 30.0).clicked() {
-                    close = true;
-                }
-                if theme::pill(ui, Icon::Scissors, "Trim / Cut Video", true).clicked() {
-                    open_trim = true;
-                }
-            });
-        });
-        let want = v.pos_ms;
-        let stale = v.shown_ms.is_none_or(|s| s.abs_diff(want) >= 33);
-        if v.playing {
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
-        }
-        if open_trim {
-            self.open_trim_view(ctx, &path);
-            return;
-        }
-        if close {
-            let _ = self.run("video.audio.stop", json!({}));
-            self.video = None;
-            return;
-        }
-        if let Some(ms) = play_at {
-            let _ = self.run("video.audio.play", json!({"path": &path, "ms": ms}));
-        } else if pause {
-            let _ = self.run("video.audio.pause", json!({}));
-        }
-        if stale {
-            if self
-                .run("video.frame", json!({"path": path, "ms": want}))
-                .is_some()
-            {
-                if let Some(v) = self.video.as_mut() {
-                    v.shown_ms = Some(want);
-                }
-            } else if let Some(v) = self.video.as_mut() {
-                v.playing = false;
-                let _ = self.run("video.audio.pause", json!({}));
-            }
-        }
-    }
-}
-
-fn fmt_clock_short(ms: u64) -> String {
-    let total_s = ms / 1000;
-    let tenths = (ms % 1000) / 100;
-    format!("{:02}:{:02}.{}", total_s / 60, total_s % 60, tenths)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn playhead_advances_and_stops_at_end() {
-        let mut v = VideoPlayer::new("x.mp4".into(), 1000);
-        let t0 = v.last_tick;
-        v.playing = true;
-        v.tick(t0 + Duration::from_millis(400));
-        assert_eq!(v.pos_ms, 400);
-        v.tick(t0 + Duration::from_millis(5000));
-        assert_eq!(v.pos_ms, 999);
-        assert!(!v.playing);
-        v.playing = false;
-        v.tick(t0 + Duration::from_millis(9000));
-        assert_eq!(v.pos_ms, 999, "paused playhead does not move");
-    }
 
     #[test]
     fn entries_group_by_local_day_in_order() {

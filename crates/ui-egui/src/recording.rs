@@ -3,9 +3,8 @@
 //! (hidden from the capture itself) with the timer, pause/resume, stop and a webcam preview.
 
 use crate::icons::{self, Icon};
-use crate::library_panel::VideoPlayer;
 use crate::theme::{self, BORDER, MUTED, SURFACE, SURFACE2, SURFACE3, TEXT};
-use crate::{UiApp, View, default_output};
+use crate::{UiApp, default_output};
 use eframe::egui::{
     self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2, ViewportBuilder, ViewportId,
 };
@@ -133,25 +132,6 @@ fn fmt_time(ms: u64) -> String {
 }
 
 impl UiApp {
-    /// Compact microphone & system audio toggles shown in the launcher footer.
-    pub(crate) fn audio_toggles(&mut self, ui: &mut egui::Ui) {
-        let before = (self.rec_opts.mic, self.rec_opts.system);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            let o = &mut self.rec_opts;
-            chip(ui, Icon::Mic, "Mic", &mut o.mic);
-            chip(ui, Icon::Speaker, "Audio", &mut o.system);
-        });
-        if before != (self.rec_opts.mic, self.rec_opts.system) {
-            let mut s = self.session.settings.clone();
-            s.recording.microphone = self.rec_opts.mic;
-            s.recording.system_audio = self.rec_opts.system;
-            if let Err(e) = self.session.replace_settings(s) {
-                self.status = format!("settings: {e}");
-            }
-        }
-    }
-
     pub(crate) fn is_recording(&self) -> bool {
         self.recording.is_some()
     }
@@ -241,13 +221,13 @@ impl UiApp {
                         ""
                     };
                     self.saved_to(&format!("Recorded {}{audio} ·", fmt_time(ms)), &path);
+                    self.thumbs.clear();
+                    self.thumb_pending.clear();
+                    self.open_video_in_editor(ctx, &path, Some(ms));
                     self.status = format!(
-                        "Recorded {}{audio} — click Trim / Cut Video to remove sections",
+                        "Recorded {}{audio} — drag green/red handles to cut",
                         fmt_time(ms)
                     );
-                    self.video = Some(VideoPlayer::new(path, ms));
-                    self.thumbs.clear();
-                    self.enter_view(ctx, View::Editor);
                 }
                 Ok(_) => {}
                 Err(e) => self.status = format!("record.stop: {e}"),
@@ -520,7 +500,7 @@ fn show_frame(ctx: &egui::Context, region: IRect, screen: IRect) -> Vec2 {
     drag
 }
 
-fn chip(ui: &mut egui::Ui, icon: Icon, label: &str, on: &mut bool) {
+pub(crate) fn chip(ui: &mut egui::Ui, icon: Icon, label: &str, on: &mut bool) {
     let font = egui::FontId::proportional(12.0);
     let g = ui.painter().layout_no_wrap(label.to_owned(), font, TEXT);
     let size = Vec2::new(14.0 + 16.0 + 6.0 + g.size().x + 12.0, 28.0);
