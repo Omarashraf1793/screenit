@@ -788,7 +788,7 @@ fn draw_snagit_timeline(ui: &mut egui::Ui, ed: &mut VideoEditor) -> TimelineOutc
     // Constant explicit Id so the timeline widget never resets identity mid-drag.
     let resp = ui.interact(
         rect,
-        egui::Id::new("snagit_video_timeline"),
+        egui::Id::unique("snagit_video_timeline"),
         Sense::click_and_drag(),
     );
     let track = Rect::from_min_max(
@@ -1058,15 +1058,13 @@ impl UiApp {
                         } else {
                             "Drag the green or red handle to select a section  ·  I / O mark range"
                         };
-                        ui.label(
-                            egui::RichText::new(hint)
-                                .size(11.5)
-                                .color(if self.video_editor.has_unsaved_edits() {
-                                    theme::WARN_TEXT
-                                } else {
-                                    theme::MUTED
-                                }),
-                        );
+                        ui.label(egui::RichText::new(hint).size(11.5).color(
+                            if self.video_editor.has_unsaved_edits() {
+                                theme::WARN_TEXT
+                            } else {
+                                theme::MUTED
+                            },
+                        ));
                     }
                 },
             );

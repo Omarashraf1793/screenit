@@ -439,14 +439,8 @@ impl UiApp {
                     }
                     if self.session.doc.is_some() {
                         separator(ui);
-                        if theme::ribbon_button(
-                            ui,
-                            Icon::Text,
-                            "Grab Text",
-                            &t("top.ocr"),
-                            false,
-                        )
-                        .clicked()
+                        if theme::ribbon_button(ui, Icon::Text, "Grab Text", &t("top.ocr"), false)
+                            .clicked()
                         {
                             self.reading = None;
                             self.grab_document_text(ctx);
@@ -1037,9 +1031,7 @@ impl UiApp {
                         }
                         resp.context_menu(|ui| {
                             if ui
-                                .button(
-                                    egui::RichText::new("Delete...").color(theme::DANGER_HOVER),
-                                )
+                                .button(egui::RichText::new("Delete...").color(theme::DANGER_HOVER))
                                 .clicked()
                             {
                                 self.delete_confirm = Some((id, title.clone()));

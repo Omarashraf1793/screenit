@@ -157,10 +157,8 @@ impl UiApp {
                                 self.queue_thumb(e, &ctx);
                                 ui.push_id(id, |ui| {
                                     let resp = self.card(ui, e, id);
-                                    let title = e["title"]
-                                        .as_str()
-                                        .unwrap_or("(untitled)")
-                                        .to_string();
+                                    let title =
+                                        e["title"].as_str().unwrap_or("(untitled)").to_string();
                                     let mut del_clicked = false;
                                     if ui.rect_contains_pointer(resp.rect) {
                                         let btn = egui::Rect::from_min_size(

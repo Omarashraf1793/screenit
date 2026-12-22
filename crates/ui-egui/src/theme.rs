@@ -262,13 +262,7 @@ fn styled_pill(ui: &mut Ui, icon: Icon, label: &str, kind: PillKind, enabled: bo
 }
 
 /// Classic Snagit-style stacked Icon-above-Label button for the editor top ribbon.
-pub fn ribbon_button(
-    ui: &mut Ui,
-    icon: Icon,
-    label: &str,
-    tip: &str,
-    selected: bool,
-) -> Response {
+pub fn ribbon_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str, selected: bool) -> Response {
     let font = FontId::proportional(11.0);
     let g = ui.painter().layout_no_wrap(label.to_owned(), font, TEXT);
     let w = (g.size().x + 16.0).max(52.0);

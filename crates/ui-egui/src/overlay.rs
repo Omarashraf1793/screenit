@@ -174,8 +174,9 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
     let Some(pos) = hover else {
         return Outcome::None;
     };
+    let frozen = Arc::clone(&ov.frozen);
     let monitor_rect = |at: Point| {
-        ov.frozen
+        frozen
             .monitors()
             .ok()
             .and_then(|ms| ms.into_iter().find(|m| m.rect.contains(at)).map(|m| m.rect))
