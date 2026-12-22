@@ -604,12 +604,8 @@ pub fn dark_title_bar() {
             4,
         );
         for (attr, color) in colors {
-            let _ = DwmSetWindowAttribute(
-                h,
-                attr,
-                &color as *const u32 as *const core::ffi::c_void,
-                4,
-            );
+            let _ =
+                DwmSetWindowAttribute(h, attr, &color as *const u32 as *const core::ffi::c_void, 4);
         }
         SetWindowPos(
             h,

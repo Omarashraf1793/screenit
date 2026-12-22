@@ -270,7 +270,10 @@ pub(crate) fn paint(
         painter.add(egui::Shape::closed_line(corners, accent));
     }
     if let Some((a, b)) = sel.ends {
-        painter.line_segment([to_screen(a), to_screen(b)], Stroke::new(1.0, SELECTED_BORDER));
+        painter.line_segment(
+            [to_screen(a), to_screen(b)],
+            Stroke::new(1.0, SELECTED_BORDER),
+        );
     }
     if let Some(t) = sel.tail {
         let anchor = to_screen(sel.center());

@@ -10,6 +10,7 @@ screenit-update = { workspace = true }
 screenit-i18n = { workspace = true }
 
 screenit-capture = { workspace = true }
+screenit-record = { workspace = true }
 screenit-doc = { workspace = true }
 screenit-vector = { workspace = true }
 screenit-geom = { workspace = true }

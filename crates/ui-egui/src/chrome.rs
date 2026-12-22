@@ -157,9 +157,10 @@ impl UiApp {
             Vec2::new(child.available_width(), 1.0),
             egui::Sense::hover(),
         );
-        child
-            .painter()
-            .line_segment([div.left_center(), div.right_center()], Stroke::new(1.0, BORDER));
+        child.painter().line_segment(
+            [div.left_center(), div.right_center()],
+            Stroke::new(1.0, BORDER),
+        );
         child.add_space(6.0);
         if rail_mode_button(&mut child, Icon::Editor, &t("bar.editor"), false).clicked() {
             self.enter_view(ctx, View::Editor);
@@ -369,8 +370,13 @@ impl UiApp {
                 self.enter_view(ctx, View::Compact);
             }
             separator(ui);
-            if theme::tab_pill(ui, Icon::Editor, &t("top.editor"), self.view == View::Editor)
-                .clicked()
+            if theme::tab_pill(
+                ui,
+                Icon::Editor,
+                &t("top.editor"),
+                self.view == View::Editor,
+            )
+            .clicked()
             {
                 self.enter_view(ctx, View::Editor);
             }

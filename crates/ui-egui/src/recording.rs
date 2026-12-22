@@ -689,16 +689,7 @@ fn toolbar(ui: &mut egui::Ui, r: &RecUi) -> Action {
         (r.opts.webcam, Icon::Camera, "Webcam"),
     ] {
         let ir = Rect::from_center_size(Pos2::new(ix, cy), Vec2::splat(16.0));
-        icons::paint(
-            &p,
-            icon,
-            ir,
-            if on {
-                TEXT
-            } else {
-                theme::DISABLED_TEXT
-            },
-        );
+        icons::paint(&p, icon, ir, if on { TEXT } else { theme::DISABLED_TEXT });
         ui.interact(ir, ui.scope_id().with(("rec", tip)), Sense::hover())
             .on_hover_text(format!("{tip}: {}", if on { "on" } else { "off" }));
         ix += 24.0;
@@ -746,7 +737,14 @@ fn button(ui: &mut egui::Ui, rect: Rect, icon: Icon, tip: &str, danger: bool) ->
         p.rect_stroke(
             rect,
             6.0,
-            Stroke::new(1.0, if hovered { theme::SELECTED_BORDER } else { BORDER }),
+            Stroke::new(
+                1.0,
+                if hovered {
+                    theme::SELECTED_BORDER
+                } else {
+                    BORDER
+                },
+            ),
             egui::StrokeKind::Inside,
         );
     }

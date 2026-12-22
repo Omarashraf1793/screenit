@@ -185,11 +185,8 @@ impl UiApp {
             .show(ui, |ui| {
                 let r = ui.max_rect();
                 let edge_x = if rtl { r.min.x } else { r.max.x };
-                ui.painter().vline(
-                    edge_x,
-                    r.y_range(),
-                    egui::Stroke::new(1.0, theme::BORDER),
-                );
+                ui.painter()
+                    .vline(edge_x, r.y_range(), egui::Stroke::new(1.0, theme::BORDER));
                 ui.spacing_mut().item_spacing.y = 4.0;
                 ui.with_layout(crate::column_layout(), |ui| {
                     for (tb, key) in [
@@ -205,10 +202,15 @@ impl UiApp {
                         }
                     }
                     ui.add_space(16.0);
-                    let (div, _) =
-                        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-                    ui.painter()
-                        .hline(div.x_range(), div.center().y, egui::Stroke::new(1.0, theme::BORDER));
+                    let (div, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 1.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().hline(
+                        div.x_range(),
+                        div.center().y,
+                        egui::Stroke::new(1.0, theme::BORDER),
+                    );
                     ui.add_space(6.0);
                     if sidebar_item(ui, &format!("{} (Alpha)", t("bar.tutor")), false).clicked() {
                         open_nav = Some(View::Tutorial);

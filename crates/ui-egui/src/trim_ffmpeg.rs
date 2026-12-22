@@ -411,8 +411,7 @@ fn run_export(
     if let Some(parent) = req.output.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Cannot create output folder: {e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create output folder: {e}"))?;
     }
     let kept_ms: u64 = keep
         .iter()
@@ -467,14 +466,7 @@ fn run_accurate(
         cmd.args(["-map", "[outa]"]);
     }
     cmd.args([
-        "-c:v",
-        "libx264",
-        "-preset",
-        "fast",
-        "-crf",
-        "20",
-        "-pix_fmt",
-        "yuv420p",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
     ]);
     if req.has_audio {
         cmd.args(["-c:a", "aac", "-b:a", "192k"]);

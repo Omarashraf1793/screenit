@@ -490,11 +490,17 @@ fn paint_handles(p: &egui::Painter, track: Rect, ed: &VideoEditor) {
         );
         p.rect_filled(sel, 2.0, theme::DANGER.gamma_multiply(0.28));
         p.line_segment(
-            [Pos2::new(sx, track.min.y + 1.0), Pos2::new(ex, track.min.y + 1.0)],
+            [
+                Pos2::new(sx, track.min.y + 1.0),
+                Pos2::new(ex, track.min.y + 1.0),
+            ],
             Stroke::new(2.0, theme::SELECTED_BORDER),
         );
         p.line_segment(
-            [Pos2::new(sx, track.max.y - 1.0), Pos2::new(ex, track.max.y - 1.0)],
+            [
+                Pos2::new(sx, track.max.y - 1.0),
+                Pos2::new(ex, track.max.y - 1.0),
+            ],
             Stroke::new(2.0, theme::SELECTED_BORDER),
         );
     }
@@ -642,10 +648,8 @@ fn apply_timeline_drag(ed: &mut VideoEditor, m: u64) {
 
 fn draw_snagit_timeline(ui: &mut egui::Ui, ed: &mut VideoEditor) -> TimelineOutcome {
     let width = ui.available_width().max(180.0);
-    let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(width, TIMELINE_H + 22.0),
-        Sense::click_and_drag(),
-    );
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(width, TIMELINE_H + 22.0), Sense::click_and_drag());
     let track = Rect::from_min_max(
         Pos2::new(rect.min.x + HANDLE_W, rect.min.y + 18.0),
         Pos2::new(rect.max.x - HANDLE_W, rect.max.y - 4.0),
@@ -988,15 +992,11 @@ impl UiApp {
         if let Some((is_err, text)) = &self.video_editor.message {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    egui::RichText::new(text)
-                        .size(12.0)
-                        .color(if *is_err {
-                            theme::DANGER_HOVER
-                        } else {
-                            theme::OK
-                        }),
-                );
+                ui.label(egui::RichText::new(text).size(12.0).color(if *is_err {
+                    theme::DANGER_HOVER
+                } else {
+                    theme::OK
+                }));
                 if let Some(out) = self.video_editor.last_output.clone()
                     && !busy
                 {
@@ -1139,9 +1139,8 @@ impl UiApp {
                     .as_ref()
                     .and_then(|ff| extract_frame_png(&ff.path, path, ms, None).ok())
             });
-        let encoded = raster.and_then(|r| {
-            screenit_codecs::encode(&r, screenit_codecs::Format::Png, 100).ok()
-        });
+        let encoded = raster
+            .and_then(|r| screenit_codecs::encode(&r, screenit_codecs::Format::Png, 100).ok());
         match encoded {
             Some(bytes) => match std::fs::write(&out, bytes) {
                 Ok(()) => self.saved_to("Frame", &out),

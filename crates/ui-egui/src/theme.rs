@@ -213,13 +213,7 @@ fn pill_colors(kind: PillKind, enabled: bool, hovered: bool) -> (Color32, Color3
     }
 }
 
-fn styled_pill(
-    ui: &mut Ui,
-    icon: Icon,
-    label: &str,
-    kind: PillKind,
-    enabled: bool,
-) -> Response {
+fn styled_pill(ui: &mut Ui, icon: Icon, label: &str, kind: PillKind, enabled: bool) -> Response {
     let font = FontId::proportional(13.0);
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, TEXT);
     let h = 30.0;
@@ -371,14 +365,7 @@ pub fn notice(ui: &mut Ui, text: &str) {
         Stroke::new(1.0, WARN_BORDER),
         egui::StrokeKind::Inside,
     );
-    fitted_line(
-        p,
-        rect.center(),
-        text,
-        rect.width() - 20.0,
-        12.5,
-        WARN_TEXT,
-    );
+    fitted_line(p, rect.center(), text, rect.width() - 20.0, 12.5, WARN_TEXT);
 }
 
 /// Small rounded "keycap" label, e.g. for showing a shortcut.
