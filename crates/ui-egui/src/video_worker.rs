@@ -2,7 +2,8 @@
 //! previews never block the UI thread or flood the GPU with full-resolution uploads.
 
 use crate::trim_ffmpeg::{
-    extract_filmstrip_batch, extract_frame_png, probe_with_ffprobe, resize_max_width,
+    extract_filmstrip_batch, extract_frame_png, make_thumbnail, probe_with_ffprobe,
+    resize_max_width,
 };
 use eframe::egui;
 use screenit_raster::Raster;
@@ -16,6 +17,7 @@ pub(crate) const PREVIEW_MAX_W: u32 = 1280;
 pub(crate) const PREVIEW_DRAG_MAX_W: u32 = 854;
 pub(crate) const FILMSTRIP_THUMB_W: u32 = 160;
 const LIB_THUMB_MAX_W: u32 = 360;
+const LIB_THUMB_MAX_H: u32 = 360;
 
 #[derive(Clone)]
 pub(crate) struct LibThumbReq {
@@ -417,10 +419,18 @@ fn decode_lib_thumb(req: &LibThumbReq, tools: &Tools) -> Option<egui::ColorImage
         decode_video_frame(&req.path, 0, LIB_THUMB_MAX_W, tools).ok()?
     } else if screenit_format::is_project(&req.path) {
         let doc = screenit_format::load(&req.path).ok()?;
-        resize_max_width(screenit_compose::flatten(&doc), LIB_THUMB_MAX_W)
+        make_thumbnail(
+            screenit_compose::flatten(&doc),
+            LIB_THUMB_MAX_W,
+            LIB_THUMB_MAX_H,
+        )
     } else {
         let bytes = std::fs::read(&req.path).ok()?;
-        resize_max_width(screenit_codecs::decode(&bytes).ok()?, LIB_THUMB_MAX_W)
+        make_thumbnail(
+            screenit_codecs::decode(&bytes).ok()?,
+            LIB_THUMB_MAX_W,
+            LIB_THUMB_MAX_H,
+        )
     };
     Some(raster_to_color_image(&raster))
 }

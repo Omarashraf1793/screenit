@@ -8,8 +8,8 @@ use screenit_geom::Rect;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-/// Pages taken before stopping on its own.
-const MAX_PAGES: usize = 30;
+/// Pages taken before stopping on its own (matches the engine's `MAX_PAGES` limit).
+const MAX_PAGES: usize = 200;
 /// Wait for the overlay to disappear from the screen before the first grab.
 const START_DELAY: Duration = Duration::from_millis(450);
 
@@ -18,6 +18,8 @@ pub(crate) struct ScrollRun {
     started: bool,
     next_at: Instant,
     pages: usize,
+    /// Consecutive steps where the view appeared unchanged (retries once for slow PDF repaints).
+    stalled: u8,
     /// Esc has to be released once before it counts (it may still be down from the overlay).
     esc_armed: bool,
 }
@@ -41,6 +43,7 @@ impl UiApp {
                     started: false,
                     next_at: Instant::now() + START_DELAY,
                     pages: 0,
+                    stalled: 0,
                     esc_armed: false,
                 });
                 // Show the notice now so it is already hidden from capture at the first grab.
@@ -81,15 +84,19 @@ impl UiApp {
             return;
         }
         let mut done = stop;
+        let retry = run.stalled > 0;
+        let prev_pages = run.pages;
         if !done {
-            match self.run(
-                "capture.scroll.step",
-                json!({"notches": 3, "settle_ms": 120}),
-            ) {
+            let params = if retry {
+                json!({"notches": 5, "settle_ms": 260})
+            } else {
+                json!({"notches": 3, "settle_ms": 120})
+            };
+            match self.run("capture.scroll.step", params) {
                 Some(v) => {
                     let frames = v["frames"].as_u64().unwrap_or(0) as usize;
-                    done = v["end"] == true || frames >= MAX_PAGES;
-                    self.set_scroll_progress(frames);
+                    let end = v["end"] == true;
+                    done = self.update_scroll_step(frames, prev_pages, end);
                 }
                 None => {
                     self.abort_scroll();
@@ -100,6 +107,20 @@ impl UiApp {
         if done {
             self.finish_scroll(ctx);
         }
+    }
+
+    fn update_scroll_step(&mut self, frames: usize, prev_pages: usize, end: bool) -> bool {
+        let mut stalled = 0u8;
+        if let Some(run) = self.scroll.as_mut() {
+            if end && frames <= prev_pages && frames < MAX_PAGES {
+                run.stalled = run.stalled.saturating_add(1);
+            } else {
+                run.stalled = 0;
+            }
+            stalled = run.stalled;
+        }
+        self.set_scroll_progress(frames);
+        frames >= MAX_PAGES || (end && stalled >= 2)
     }
 
     fn set_scroll_progress(&mut self, pages: usize) {

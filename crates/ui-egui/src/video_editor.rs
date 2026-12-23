@@ -248,17 +248,20 @@ impl VideoEditor {
             }
             WorkerMsg::Frame { job_id, ms, image } if job_id == self.job_id => match image {
                 Ok(ci) => {
-                    match &mut self.preview_tex {
-                        Some(tex) => tex.set(ci, egui::TextureOptions::LINEAR),
-                        None => {
-                            self.preview_tex = Some(ctx.load_texture(
-                                "video-editor-preview",
-                                ci,
-                                egui::TextureOptions::LINEAR,
-                            ));
+                    let max_side = ctx.input(|i| i.max_texture_side).max(64);
+                    if ci.size[0] <= max_side && ci.size[1] <= max_side {
+                        match &mut self.preview_tex {
+                            Some(tex) => tex.set(ci, egui::TextureOptions::LINEAR),
+                            None => {
+                                self.preview_tex = Some(ctx.load_texture(
+                                    "video-editor-preview",
+                                    ci,
+                                    egui::TextureOptions::LINEAR,
+                                ));
+                            }
                         }
+                        self.preview_err = None;
                     }
-                    self.preview_err = None;
                     let _ = ms;
                 }
                 Err(e) => {
@@ -271,7 +274,11 @@ impl VideoEditor {
                 index,
                 image,
             } if job_id == self.job_id => {
-                if let Some(slot) = self.filmstrip.get_mut(index) {
+                let max_side = ctx.input(|i| i.max_texture_side).max(64);
+                if image.size[0] <= max_side
+                    && image.size[1] <= max_side
+                    && let Some(slot) = self.filmstrip.get_mut(index)
+                {
                     *slot = Some(ctx.load_texture(
                         format!("filmstrip-{job_id}-{index}"),
                         image,
@@ -280,8 +287,12 @@ impl VideoEditor {
                 }
             }
             WorkerMsg::ThumbBatch { job_id, images } if job_id == self.job_id => {
+                let max_side = ctx.input(|i| i.max_texture_side).max(64);
                 for (index, image) in images {
-                    if let Some(slot) = self.filmstrip.get_mut(index) {
+                    if image.size[0] <= max_side
+                        && image.size[1] <= max_side
+                        && let Some(slot) = self.filmstrip.get_mut(index)
+                    {
                         *slot = Some(ctx.load_texture(
                             format!("filmstrip-{job_id}-{index}"),
                             image,

@@ -1483,9 +1483,16 @@ impl UiApp {
             match msg {
                 video_worker::WorkerMsg::LibThumb { id, image } => {
                     self.thumb_pending.remove(&id);
-                    let tex = image.map(|ci| {
-                        ctx.load_texture(format!("thumb-{id}"), ci, egui::TextureOptions::LINEAR)
-                    });
+                    let max_side = ctx.input(|i| i.max_texture_side).max(64);
+                    let tex = image
+                        .filter(|ci| ci.size[0] <= max_side && ci.size[1] <= max_side)
+                        .map(|ci| {
+                            ctx.load_texture(
+                                format!("thumb-{id}"),
+                                ci,
+                                egui::TextureOptions::LINEAR,
+                            )
+                        });
                     self.thumbs.insert(id, tex);
                 }
                 other => self

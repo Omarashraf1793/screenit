@@ -443,14 +443,37 @@ pub(crate) fn extract_filmstrip_batch(
     Ok(out)
 }
 
-/// Downscale `src` so its width does not exceed `max_w`, preserving aspect ratio.
-pub(crate) fn resize_max_width(src: Raster, max_w: u32) -> Raster {
-    if max_w < 16 || src.width() <= max_w {
+/// Downscale `src` proportionally so it fits within `max_w` × `max_h`.
+pub(crate) fn resize_to_fit(src: Raster, max_w: u32, max_h: u32) -> Raster {
+    if max_w < 16 || max_h < 16 {
         return src;
     }
-    let h = ((u64::from(src.height()) * u64::from(max_w)) / u64::from(src.width().max(1))).max(1)
-        as u32;
-    screenit_algo::resize(&src, max_w, h).unwrap_or(src)
+    let (sw, sh) = (src.width(), src.height());
+    if sw == 0 || sh == 0 || (sw <= max_w && sh <= max_h) {
+        return src;
+    }
+    let scale = (f64::from(max_w) / f64::from(sw)).min(f64::from(max_h) / f64::from(sh));
+    let tw = ((f64::from(sw) * scale).round() as u32).clamp(1, max_w);
+    let th = ((f64::from(sh) * scale).round() as u32).clamp(1, max_h);
+    screenit_algo::resize(&src, tw, th).unwrap_or(src)
+}
+
+/// Downscale `src` so its width does not exceed `max_w` and its height stays GPU-safe.
+pub(crate) fn resize_max_width(src: Raster, max_w: u32) -> Raster {
+    resize_to_fit(src, max_w, 4096)
+}
+
+/// Build a card thumbnail bounded by `max_w` × `max_h`. Ultra-tall images (such as scrolling
+/// captures) crop the top page first so thumbnails stay readable and never exceed GPU limits.
+pub(crate) fn make_thumbnail(src: Raster, max_w: u32, max_h: u32) -> Raster {
+    let (sw, sh) = (src.width(), src.height());
+    let cropped = if sw > 0 && sh > sw.saturating_mul(2) {
+        src.crop(screenit_geom::Rect::new(0, 0, sw, sw))
+            .unwrap_or(src)
+    } else {
+        src
+    };
+    resize_to_fit(cropped, max_w, max_h)
 }
 
 pub(crate) fn start_export(req: ExportRequest) -> ExportJob {
@@ -852,5 +875,17 @@ mod tests {
         assert_eq!(source_to_kept(3_000, &cuts, 10_000), 2_000);
         assert_eq!(source_to_kept(6_000, &cuts, 10_000), 3_000);
         assert_eq!(cut_seam_positions(&cuts, 10_000), vec![(0, 2_000)]);
+    }
+
+    #[test]
+    fn ultra_tall_thumbnail_fits_gpu_limits_and_crops_top() {
+        let tall = Raster::new(739, 27_616, [40, 80, 120, 255]).unwrap();
+        let thumb = make_thumbnail(tall, 360, 360);
+        assert!(thumb.width() <= 360 && thumb.height() <= 360);
+        assert_eq!(thumb.width(), thumb.height());
+        let wide = Raster::new(1920, 1080, [40, 80, 120, 255]).unwrap();
+        let wthumb = make_thumbnail(wide, 360, 360);
+        assert_eq!(wthumb.width(), 360);
+        assert!(wthumb.height() <= 360);
     }
 }
