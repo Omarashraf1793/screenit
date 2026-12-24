@@ -839,9 +839,8 @@ impl VideoReader for MfVideoReader {
             let c = cache.as_ref().ok_or_else(|| err("no reader"))?;
             // Decode sequentially only for short forward steps (<= 1.5 s); seek directly for
             // backward scrubbing and large forward jumps so the timeline stays responsive.
-            let short_fwd = c
-                .at
-                .is_some_and(|at| target > at && target.abs_diff(at) <= 15_000_000);
+            let short_fwd =
+                c.at.is_some_and(|at| target > at && target.abs_diff(at) <= 15_000_000);
             (c.reader.clone(), short_fwd)
         };
         drop(cache);
