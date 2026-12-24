@@ -496,20 +496,6 @@ fn run_capture(
     ready: std::sync::mpsc::Sender<Result<(), RecordError>>,
 ) -> Result<RecordingResult, RecordError> {
     let setup = (|| {
-        if !(1..=120).contains(&fps) {
-            return Err(err("fps must be 1..=120"));
-        }
-        if width == 0
-            || height == 0
-            || width % 2 != 0
-            || height % 2 != 0
-            || width > 16_384
-            || height > 16_384
-        {
-            return Err(err("video dimensions must be non-zero even and <= 16384"));
-        }
-        let ch = usize::from(CHANNELS);
-        let audio = &audio[..audio.len() / ch * ch];
         init_mf()?;
         let (w, h) = cfg.encode_size();
         let sources = Audio::open(&cfg)?;
@@ -851,7 +837,6 @@ impl VideoReader for MfVideoReader {
     }
 
     fn frame_at(&self, path: &Path, ms: u64) -> Result<Raster, RecordError> {
-        use windows::Win32::Media::MediaFoundation::MF_SOURCE_READER_FLAG;
         use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
         let _g = self.lock.lock().map_err(|_| err("reader lock poisoned"))?;
         let mut cache = self.cache.lock().map_err(|_| err("cache lock poisoned"))?;
