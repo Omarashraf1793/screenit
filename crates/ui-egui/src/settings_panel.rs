@@ -255,7 +255,7 @@ impl UiApp {
                 });
             });
         if s != self.session.settings {
-            if ctx.wants_keyboard_input() {
+            if ctx.egui_wants_keyboard_input() {
                 self.settings_draft = Some((std::time::Instant::now(), s));
                 ctx.request_repaint_after(std::time::Duration::from_millis(450));
             } else {
@@ -280,7 +280,8 @@ impl UiApp {
             return;
         };
         if !force
-            && (ctx.wants_keyboard_input() && at.elapsed() < std::time::Duration::from_millis(400))
+            && ctx.egui_wants_keyboard_input()
+            && at.elapsed() < std::time::Duration::from_millis(400)
         {
             return;
         }
@@ -502,9 +503,9 @@ impl UiApp {
             ui.colored_label(theme::WARN_TEXT, t("ocr.missing_ar"));
         }
         if ui.small_button(t("ocr.open_lang")).clicked()
-            && let Err(e) = screenit_platform::shell::open_url("ms-settings:regionlanguage")
+            && !screenit_platform::shell::open_url("ms-settings:regionlanguage")
         {
-            self.status = e;
+            self.status = "Could not open Windows language settings.".to_string();
         }
         ui.add_space(14.0);
         ui.label(egui::RichText::new(t("ocr.server")).strong());

@@ -1166,7 +1166,7 @@ impl UiApp {
         if self.editing.is_some()
             || self.unsaved_action.is_some()
             || self.delete_confirm.is_some()
-            || ctx.wants_keyboard_input()
+            || ctx.egui_wants_keyboard_input()
         {
             return;
         }

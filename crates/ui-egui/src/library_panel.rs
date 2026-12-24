@@ -586,7 +586,7 @@ impl UiApp {
             egui::FontId::proportional(11.5),
             theme::MUTED,
         );
-        (resp, title)
+        (resp, title.to_string())
     }
 }
 

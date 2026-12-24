@@ -166,7 +166,7 @@ impl UiApp {
         if let Ok(s) = self.session.dispatch("tutor.status", &json!({})) {
             self.tutor_ui.status = s;
         }
-        let editing_script = self.tutor_ui.script_dirty || ctx.wants_keyboard_input();
+        let editing_script = self.tutor_ui.script_dirty || ctx.egui_wants_keyboard_input();
         if !editing_script {
             self.tutor_ui.script = if self.tutor_ui.status["title"].is_null() {
                 None
