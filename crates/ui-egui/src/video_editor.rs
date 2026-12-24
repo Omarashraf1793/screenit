@@ -23,7 +23,7 @@ const FILMSTRIP_COUNT: usize = 16;
 const TIMELINE_H: f32 = 72.0;
 const HANDLE_W: f32 = 18.0;
 const HANDLE_PROTRUDE: f32 = 5.0;
-const DRAG_SEEK_MS: u64 = 90;
+const DRAG_SEEK_MS: u64 = 50;
 const MIN_SEL_MS: u64 = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -858,8 +858,10 @@ fn draw_snagit_timeline(ui: &mut egui::Ui, ed: &mut VideoEditor) -> TimelineOutc
     let hover = resp.hover_pos();
     paint_filmstrip(p, track, ed, kept_len);
     let hovered_cut = paint_cut_seams(p, track, ed, kept_len, hover);
-    paint_handles(p, track, ed, kept_len, hover);
+    // Apply pointer input before painting handles/playhead so the slider tracks the cursor on
+    // the exact same frame with zero one-frame lag.
     let (out, tip) = apply_timeline_input(&resp, ed, kept_len, track, hover, hovered_cut);
+    paint_handles(p, track, ed, kept_len, hover);
     if let Some(text) = tip {
         resp.on_hover_text(text);
     }
@@ -1114,7 +1116,9 @@ impl UiApp {
         });
         ui.add_space(4.0);
 
+        let was_dragging = self.video_editor.drag_mode.is_some();
         let outcome = draw_snagit_timeline(ui, &mut self.video_editor);
+        let seek_now = outcome.scrubbed && self.video_editor.drag_mode.is_some();
         if outcome.scrubbed {
             play_at = None;
             if was_playing {
@@ -1156,6 +1160,7 @@ impl UiApp {
             let _ = self.session.dispatch("video.audio.pause", &json!({}));
         }
         let drag_ok = !dragging
+            || (seek_now && !was_dragging)
             || self.video_editor.last_seek_at.elapsed() >= Duration::from_millis(DRAG_SEEK_MS);
         if dragging && stale && !drag_ok {
             ctx.request_repaint_after(Duration::from_millis(DRAG_SEEK_MS));

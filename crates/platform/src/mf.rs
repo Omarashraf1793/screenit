@@ -245,16 +245,17 @@ impl Audio {
 /// `eAVEncH264VProfile_High`.
 const H264_PROFILE_HIGH: u32 = 100;
 
-/// Average bitrate: 0.125 bits per pixel per frame (H.265 needs about 60% of that), clamped to
-/// 0.5..=100 Mbit/s so 4K60 stays within what the encoders and MP4 players accept.
+/// Average bitrate tuned for screen recordings: 0.04 bits per pixel per frame (H.265 needs
+/// about 60% of that), clamped to 0.4..=40 Mbit/s (~2.5 Mbps for 1080p30 H.264, crisp text
+/// without bloated multi-hundred-MB files).
 fn bitrate_for(w: u32, h: u32, fps: u32, codec: Codec) -> u32 {
-    let bits = u64::from(w) * u64::from(h) * u64::from(fps) / 8;
+    let bits = u64::from(w) * u64::from(h) * u64::from(fps) / 25;
     let bits = if codec == Codec::H265 {
         bits * 3 / 5
     } else {
         bits
     };
-    bits.clamp(500_000, 100_000_000) as u32
+    bits.clamp(400_000, 40_000_000) as u32
 }
 
 /// Smallest H.264 level (`eAVEncH264VLevel*`, level × 10) that covers the frame size and the
@@ -825,16 +826,23 @@ impl VideoReader for MfVideoReader {
             });
         }
         let target = (ms as i64).saturating_mul(10_000);
-        // A time we already passed: hand back the frame we decoded, do not seek to the start.
+        // Reuse the cached frame only for virtually identical timestamps (within 15 ms).
+        // Earlier code returned the stale frame for ANY backward seek (target <= at), freezing
+        // the preview whenever the user dragged the timeline slider left.
         if let Some(c) = cache.as_ref()
-            && c.at.is_some_and(|at| target <= at)
+            && c.at.is_some_and(|at| target.abs_diff(at) < 150_000)
             && let Some(frame) = c.frame.clone()
         {
             return Ok(frame);
         }
         let (reader, forward) = {
             let c = cache.as_ref().ok_or_else(|| err("no reader"))?;
-            (c.reader.clone(), c.at.is_some_and(|at| target > at))
+            // Decode sequentially only for short forward steps (<= 1.5 s); seek directly for
+            // backward scrubbing and large forward jumps so the timeline stays responsive.
+            let short_fwd = c
+                .at
+                .is_some_and(|at| target > at && target.abs_diff(at) <= 15_000_000);
+            (c.reader.clone(), short_fwd)
         };
         drop(cache);
         let (nw, nh, _) = frame_size(&reader)?;
@@ -1107,10 +1115,10 @@ mod tests {
         assert_eq!(h264_level(2560, 1440, 30), 50);
         assert_eq!(h264_level(3840, 2160, 30), 51);
         assert_eq!(h264_level(3840, 2160, 60), 52);
-        assert_eq!(bitrate_for(1920, 1080, 30, Codec::H264), 7_776_000);
-        assert_eq!(bitrate_for(3840, 2160, 60, Codec::H264), 62_208_000);
-        assert_eq!(bitrate_for(7680, 4320, 120, Codec::H264), 100_000_000);
-        assert_eq!(bitrate_for(2, 2, 1, Codec::H264), 500_000);
+        assert_eq!(bitrate_for(1920, 1080, 30, Codec::H264), 2_488_320);
+        assert_eq!(bitrate_for(3840, 2160, 60, Codec::H264), 19_906_560);
+        assert_eq!(bitrate_for(7680, 4320, 120, Codec::H264), 40_000_000);
+        assert_eq!(bitrate_for(2, 2, 1, Codec::H264), 400_000);
         assert!(
             bitrate_for(3840, 2160, 30, Codec::H265) < bitrate_for(3840, 2160, 30, Codec::H264)
         );

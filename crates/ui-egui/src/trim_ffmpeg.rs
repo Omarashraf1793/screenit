@@ -573,10 +573,10 @@ fn run_accurate(
         cmd.args(["-map", "[outa]"]);
     }
     cmd.args([
-        "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "fast", "-crf", "25", "-pix_fmt", "yuv420p",
     ]);
     if req.has_audio {
-        cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+        cmd.args(["-c:a", "aac", "-b:a", "128k"]);
     }
     cmd.args(["-movflags", "+faststart"]).arg(&req.output);
     let res = run_with_progress(cmd, kept_ms, cancel, tx);

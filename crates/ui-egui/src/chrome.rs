@@ -243,6 +243,7 @@ impl UiApp {
         s.general.after_capture = if open_editor { "editor" } else { "silent" }.to_string();
         if s != self.session.settings {
             let _ = self.session.replace_settings(s);
+            self.sync_auto_save_pref();
         }
         ui.add_space(10.0);
         let cta = capture_cta_button(

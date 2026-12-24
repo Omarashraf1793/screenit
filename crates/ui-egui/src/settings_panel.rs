@@ -256,6 +256,7 @@ impl UiApp {
                     let r = &self.session.settings.recording;
                     self.rec_opts.mic = r.microphone;
                     self.rec_opts.system = r.system_audio;
+                    self.sync_auto_save_pref();
                 }
                 Err(e) => self.status = format!("settings: {e}"),
             }

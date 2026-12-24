@@ -302,7 +302,7 @@ impl UiApp {
             trim_ffmpeg::find_ffmpeg().map(|f| f.path),
             trim_ffmpeg::find_ffprobe(),
         );
-        Self {
+        let mut app = Self {
             session,
             events,
             tex: None,
@@ -375,7 +375,9 @@ impl UiApp {
             last_client: None,
             surface_pokes: 0,
             update_hidden: None,
-        }
+        };
+        app.sync_auto_save_pref();
+        app
     }
 
     /// Run a command; the document revision advances so the canvas texture refreshes.
@@ -1051,13 +1053,27 @@ impl UiApp {
         self.status = format!("{what} saved to {path}");
         self.last_saved = Some(path.into());
     }
-    /// Folder used for new recordings and as the initial folder of Save As dialogs.
+    /// Folder used as the initial folder of Save As dialogs (and silent-mode auto-save).
     pub(crate) fn preferred_save_dir(&self) -> std::path::PathBuf {
-        self.session
-            .prefs
-            .auto_save_dir
-            .clone()
-            .unwrap_or_else(screenit_platform::shell::output_dir)
+        let custom = self.session.settings.general.save_dir.trim();
+        if !custom.is_empty() {
+            std::path::PathBuf::from(custom)
+        } else {
+            self.session
+                .default_save_dir
+                .clone()
+                .unwrap_or_else(screenit_platform::shell::output_dir)
+        }
+    }
+
+    /// Only auto-save screenshots to disk when `after_capture` is `silent`. In editor mode,
+    /// nothing is written to the user's folder until they click Save or Export.
+    pub(crate) fn sync_auto_save_pref(&mut self) {
+        self.session.prefs.auto_save_dir = if self.session.settings.is_silent() {
+            Some(self.preferred_save_dir())
+        } else {
+            None
+        };
     }
 
     /// Native Save As dialog starting in the last chosen folder (or configured save folder);
@@ -1093,6 +1109,16 @@ pub(crate) fn default_output_in(dir: &std::path::Path, ext: &str) -> String {
     dir.join(default_filename(ext))
         .to_string_lossy()
         .into_owned()
+}
+
+/// App-internal staging folder for in-progress MP4 recordings so nothing is written to the
+/// user's Downloads/Pictures folder until they explicitly click Export MP4.
+pub(crate) fn recording_staging_dir() -> std::path::PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("screenIt")
+        .join("recordings")
 }
 
 impl eframe::App for UiApp {

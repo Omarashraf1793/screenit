@@ -47,7 +47,7 @@ impl Default for RecOptions {
             system: true,
             webcam: false,
             cursor: true,
-            polish: true,
+            polish: false,
         }
     }
 }
@@ -159,7 +159,7 @@ impl UiApp {
                 let _ = cam.frame();
             }
         }
-        let out_dir = self.preferred_save_dir();
+        let out_dir = crate::recording_staging_dir();
         self.recording = Some(RecUi {
             region,
             screen,
@@ -213,6 +213,7 @@ impl UiApp {
             .as_ref()
             .is_some_and(|r| r.countdown_end.is_none());
         let webcam = self.recording.as_ref().is_some_and(|r| r.opts.webcam);
+        let staged_path = self.recording.as_ref().map(|r| r.output.clone());
         self.recording = None;
         if started {
             match self.session.dispatch("record.stop", &json!({})) {
@@ -225,20 +226,27 @@ impl UiApp {
                     } else {
                         ""
                     };
-                    self.saved_to(&format!("Recorded {}{audio} ·", fmt_time(ms)), &path);
+                    self.last_saved = None;
                     self.thumbs.clear();
                     self.thumb_pending.clear();
                     self.recent_cache.1 = None;
                     self.open_video_in_editor(ctx, &path, Some(ms));
                     self.status = format!(
-                        "Recorded {}{audio} — drag green/red handles to cut",
+                        "Recorded {}{audio} — cut with handles, Export MP4 to save",
                         fmt_time(ms)
                     );
                 }
-                Ok(_) => {}
+                Ok(_) => {
+                    if let Some(p) = staged_path {
+                        let _ = std::fs::remove_file(p);
+                    }
+                }
                 Err(e) => self.status = format!("record.stop: {e}"),
             }
         } else {
+            if let Some(p) = staged_path {
+                let _ = std::fs::remove_file(p);
+            }
             self.status = "Recording cancelled".into();
             if webcam {
                 if let Some(cam) = &self.session.services.camera {
