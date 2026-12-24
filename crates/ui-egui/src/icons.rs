@@ -133,22 +133,15 @@ pub fn paint(p: &Painter, icon: Icon, rect: Rect, c: Color32) {
             p.circle_filled(at(0.7, 0.3), s * 0.07, c);
         }
         Icon::Select => {
-            p.add(Shape::convex_polygon(
-                [
-                    (0.2, 0.08),
-                    (0.2, 0.82),
-                    (0.4, 0.64),
-                    (0.54, 0.94),
-                    (0.66, 0.88),
-                    (0.52, 0.58),
-                    (0.78, 0.58),
-                ]
-                .iter()
-                .map(|&(x, y)| at(x, y))
-                .collect(),
-                Color32::TRANSPARENT,
-                st,
-            ));
+            closed(&[
+                (0.2, 0.08),
+                (0.2, 0.82),
+                (0.4, 0.64),
+                (0.54, 0.94),
+                (0.66, 0.88),
+                (0.52, 0.58),
+                (0.78, 0.58),
+            ]);
         }
         Icon::Arrow => {
             line(&[(0.12, 0.88), (0.84, 0.16)]);

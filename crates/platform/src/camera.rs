@@ -83,53 +83,68 @@ pub fn cameras() -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn open_reader(want: Option<&str>) -> Result<(IMFSourceReader, IMFMediaSource), RecordError> {
-    let devs = devices()?;
+fn find_device(want: Option<&str>) -> Result<IMFActivate, RecordError> {
+    let mut devs = devices()?;
+    if devs.is_empty() {
+        return Err(err("no camera is connected"));
+    }
     let pick = want
         .map(str::to_lowercase)
         .and_then(|w| devs.iter().position(|(n, _)| n.to_lowercase().contains(&w)))
         .unwrap_or(0);
-    let (_, act) = devs
-        .get(pick)
-        .ok_or_else(|| err("no camera is connected"))?;
+    Ok(devs.swap_remove(pick).1)
+}
+
+fn open_reader(want: Option<&str>) -> Result<(IMFSourceReader, IMFMediaSource), RecordError> {
     // SAFETY: COM calls on live objects; media types are reference-counted by the wrappers.
+    // On any error after ActivateObject succeeds, the media source is shut down before returning.
     unsafe {
+        let act = find_device(want)?;
         let source: IMFMediaSource = act.ActivateObject().map_err(err)?;
-        let mut attrs: Option<IMFAttributes> = None;
-        MFCreateAttributes(&mut attrs, 1).map_err(err)?;
-        let attrs = attrs.ok_or_else(|| err("no attributes"))?;
-        attrs
-            .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
-            .map_err(err)?;
-        let reader = MFCreateSourceReaderFromMediaSource(&source, &attrs).map_err(err)?;
-        // Largest native mode no wider than MAX_WIDTH (the first such entry wins ties).
-        let mut best: Option<(u32, u32)> = None;
-        for i in 0..256 {
-            let Ok(t) = reader.GetNativeMediaType(STREAM, i) else {
-                break;
-            };
-            let Ok(packed) = t.GetUINT64(&MF_MT_FRAME_SIZE) else {
-                continue;
-            };
-            let w = (packed >> 32) as u32;
-            if w <= MAX_WIDTH && best.is_none_or(|(_, bw)| w > bw) {
-                best = Some((i, w));
+        let res = (|| -> Result<IMFSourceReader, RecordError> {
+            let mut attrs: Option<IMFAttributes> = None;
+            MFCreateAttributes(&mut attrs, 1).map_err(err)?;
+            let attrs = attrs.ok_or_else(|| err("no attributes"))?;
+            attrs
+                .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
+                .map_err(err)?;
+            let reader = MFCreateSourceReaderFromMediaSource(&source, &attrs).map_err(err)?;
+            // Largest native mode no wider than MAX_WIDTH (the first such entry wins ties).
+            let mut best: Option<(u32, u32)> = None;
+            for i in 0..256 {
+                let Ok(t) = reader.GetNativeMediaType(STREAM, i) else {
+                    break;
+                };
+                let Ok(packed) = t.GetUINT64(&MF_MT_FRAME_SIZE) else {
+                    continue;
+                };
+                let w = (packed >> 32) as u32;
+                if w <= MAX_WIDTH && best.is_none_or(|(_, bw)| w > bw) {
+                    best = Some((i, w));
+                }
+            }
+            if let Some((i, _)) = best {
+                if let Ok(t) = reader.GetNativeMediaType(STREAM, i) {
+                    let _ = reader.SetCurrentMediaType(STREAM, None, &t);
+                }
+            }
+            let want = MFCreateMediaType().map_err(err)?;
+            want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+                .map_err(err)?;
+            want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
+                .map_err(err)?;
+            reader
+                .SetCurrentMediaType(STREAM, None, &want)
+                .map_err(err)?;
+            Ok(reader)
+        })();
+        match res {
+            Ok(reader) => Ok((reader, source)),
+            Err(e) => {
+                let _ = source.Shutdown();
+                Err(e)
             }
         }
-        if let Some((i, _)) = best {
-            if let Ok(t) = reader.GetNativeMediaType(STREAM, i) {
-                let _ = reader.SetCurrentMediaType(STREAM, None, &t);
-            }
-        }
-        let want = MFCreateMediaType().map_err(err)?;
-        want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-            .map_err(err)?;
-        want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)
-            .map_err(err)?;
-        reader
-            .SetCurrentMediaType(STREAM, None, &want)
-            .map_err(err)?;
-        Ok((reader, source))
     }
 }
 
@@ -160,6 +175,14 @@ fn read_frame(reader: &IMFSourceReader) -> Result<Option<Raster>, RecordError> {
                 Some(&mut sample),
             )
             .map_err(err)?;
+        const FLAG_ERROR: u32 = 0x0000_0001;
+        const FLAG_EOS: u32 = 0x0000_0002;
+        if flags & FLAG_ERROR != 0 {
+            return Err(err("camera stream error"));
+        }
+        if flags & FLAG_EOS != 0 {
+            return Err(err("camera stream ended"));
+        }
         let Some(sample) = sample else {
             return Ok(None);
         };
@@ -171,13 +194,26 @@ fn read_frame(reader: &IMFSourceReader) -> Result<Option<Raster>, RecordError> {
             return Err(err("camera buffer lock returned null"));
         }
         let data = std::slice::from_raw_parts(ptr, len as usize);
-        let row = (stride.unsigned_abs() as usize).max(w as usize * 4);
+        let row_bytes = (w as usize)
+            .checked_mul(4)
+            .ok_or_else(|| err("camera frame too large"))?;
+        let total = row_bytes
+            .checked_mul(h as usize)
+            .ok_or_else(|| err("camera frame too large"))?;
+        let row = (stride.unsigned_abs() as usize).max(row_bytes);
         let bottom_up = stride < 0;
-        let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
+        let mut rgba = Vec::new();
+        if rgba.try_reserve_exact(total).is_err() {
+            let _ = buf.Unlock();
+            return Err(err("out of memory for camera frame"));
+        }
         let mut short = false;
         for y in 0..h as usize {
             let sy = if bottom_up { h as usize - 1 - y } else { y };
-            let Some(line) = data.get(sy * row..sy * row + w as usize * 4) else {
+            let line = sy
+                .checked_mul(row)
+                .and_then(|off| off.checked_add(row_bytes).and_then(|end| data.get(off..end)));
+            let Some(line) = line else {
                 short = true;
                 break;
             };
@@ -204,7 +240,7 @@ pub struct MfCamera {
     latest: Arc<Mutex<Option<Raster>>>,
     running: Mutex<Option<Running>>,
     /// Back off after a failed open so a missing camera is not re-probed every frame.
-    failed_at: Mutex<Option<Instant>>,
+    failed_at: Arc<Mutex<Option<Instant>>>,
     name: Arc<Mutex<String>>,
 }
 
@@ -214,7 +250,7 @@ impl MfCamera {
             want,
             latest: Arc::new(Mutex::new(None)),
             running: Mutex::new(None),
-            failed_at: Mutex::new(None),
+            failed_at: Arc::new(Mutex::new(None)),
             name: Arc::new(Mutex::new(String::new())),
         }
     }
@@ -231,16 +267,24 @@ impl MfCamera {
                 return;
             }
         }
-        if let Ok(mut f) = self.failed_at.lock() {
-            *f = None;
-        }
         let stop = Arc::new(AtomicBool::new(false));
-        let (st, latest, want) = (stop.clone(), self.latest.clone(), self.want.clone());
+        let (st, latest, want, failed_at) = (
+            stop.clone(),
+            self.latest.clone(),
+            self.want.clone(),
+            self.failed_at.clone(),
+        );
         let worker = std::thread::spawn(move || {
             let opened = crate::mf::init_mf().and_then(|()| open_reader(want.as_deref()));
             let Ok((reader, source)) = opened else {
+                if let Ok(mut f) = failed_at.lock() {
+                    *f = Some(Instant::now());
+                }
                 return;
             };
+            if let Ok(mut f) = failed_at.lock() {
+                *f = None;
+            }
             let mut errors = 0;
             while !st.load(Ordering::SeqCst) && errors < 30 {
                 match read_frame(&reader) {
@@ -250,12 +294,19 @@ impl MfCamera {
                             *l = Some(f);
                         }
                     }
-                    Ok(None) => {}
+                    Ok(None) => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                     Err(_) => {
                         errors += 1;
                         std::thread::sleep(Duration::from_millis(30));
                     }
                 }
+            }
+            if errors >= 30
+                && let Ok(mut f) = failed_at.lock()
+            {
+                *f = Some(Instant::now());
             }
             // SAFETY: shutting down the media source releases the device (camera light off).
             unsafe {

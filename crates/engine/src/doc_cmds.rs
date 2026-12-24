@@ -25,11 +25,18 @@ fn new(s: &mut Session, p: &Value) -> CmdResult {
 }
 
 fn open(s: &mut Session, p: &Value) -> CmdResult {
+    const MAX_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
     let a = Args::new(p, &["path"])?;
     let path = Path::new(a.str("path")?);
     let mut doc = if screenit_format::is_project(path) {
         screenit_format::load(path).map_err(CommandError::failed)?
     } else {
+        let len = std::fs::metadata(path)
+            .map_err(CommandError::failed)?
+            .len();
+        if len > MAX_IMAGE_BYTES {
+            return Err(CommandError::Failed("image file is too large".into()));
+        }
         let img = codecs::decode(&std::fs::read(path).map_err(CommandError::failed)?)
             .map_err(CommandError::failed)?;
         CaptureDoc::new(img)
@@ -48,18 +55,33 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
 fn save(s: &mut Session, p: &Value) -> CmdResult {
     let a = Args::new(p, &["path"])?;
     let path = Path::new(a.str("path")?);
+    if !screenit_format::is_project(path) {
+        return Err(CommandError::Params(
+            "save path must have a .scit extension".into(),
+        ));
+    }
     screenit_format::save(s.doc_ref()?, path).map_err(CommandError::failed)?;
     Ok(json!({"path": path.to_string_lossy()}))
 }
 
 fn export(s: &mut Session, p: &Value) -> CmdResult {
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let a = Args::new(p, &["path", "quality"])?;
     let path = Path::new(a.str("path")?);
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let quality = a.opt_u32("quality")?.unwrap_or(90).clamp(1, 100) as u8;
+    let q = a.opt_u32("quality")?.unwrap_or(90);
+    if !(1..=100).contains(&q) {
+        return Err(CommandError::Params("quality must be 1..=100".into()));
+    }
+    let quality = q as u8;
+    if let Some(dir) = path.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir).map_err(CommandError::failed)?;
+    }
     let flat = screenit_compose::flatten(s.doc_ref()?);
     let bytes = if ext.eq_ignore_ascii_case("pdf") {
         codecs::encode_pdf(std::slice::from_ref(&flat), quality).map_err(CommandError::failed)?
@@ -67,11 +89,18 @@ fn export(s: &mut Session, p: &Value) -> CmdResult {
         let fmt = Format::from_extension(&ext).map_err(CommandError::failed)?;
         codecs::encode(&flat, fmt, quality).map_err(CommandError::failed)?
     };
+    let seq = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(format!(".{}.{seq}.tmp", std::process::id()));
     let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, &bytes).map_err(CommandError::failed)?;
-    std::fs::rename(&tmp, path).map_err(CommandError::failed)?;
+    if let Err(e) = std::fs::write(&tmp, &bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(CommandError::failed(e));
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(CommandError::failed(e));
+    }
     Ok(
         json!({"path": path.to_string_lossy(), "bytes": bytes.len(), "width": flat.width(), "height": flat.height()}),
     )

@@ -22,6 +22,7 @@ pub struct Overlay {
     lens: egui::TextureHandle,
     start: Option<Pos2>,
     focused: bool,
+    focus_tries: u8,
     pick_mode: PickMode,
     /// Picking the area to record rather than to capture.
     pub record: bool,
@@ -46,6 +47,7 @@ impl Overlay {
             lens,
             start: None,
             focused: false,
+            focus_tries: 0,
             pick_mode: PickMode::Auto,
             record: false,
             text: false,
@@ -98,12 +100,16 @@ pub fn drive(app: &mut UiApp, ctx: &egui::Context) {
         },
     );
     ctx.request_repaint();
-    // The overlay is a new window. A process that started with Windows cannot raise it with
-    // an ordinary focus request until the user has clicked the app once, so Print Screen
-    // appears to do nothing. Share input with the foreground thread and bring it up.
-    screenit_platform::window::focus_titled("screenIt capture");
     match outcome {
-        Outcome::None => app.overlay = Some(ov),
+        Outcome::None => {
+            if ov.focus_tries < 5 {
+                ov.focus_tries += 1;
+                // The overlay is a new window. A process that started with Windows cannot raise
+                // it with an ordinary focus request until the user has clicked the app once.
+                screenit_platform::window::focus_titled("screenIt capture");
+            }
+            app.overlay = Some(ov);
+        }
         Outcome::Cancel => {
             let mode = ov.mode();
             app.finish_overlay(ctx, ov.frozen, None, mode)
@@ -127,8 +133,8 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
         )
     };
     let to_screen = |r: IRect| -> Rect {
-        let sx = full.width() / b.w as f32;
-        let sy = full.height() / b.h as f32;
+        let sx = full.width() / b.w.max(1) as f32;
+        let sy = full.height() / b.h.max(1) as f32;
         Rect::from_min_size(
             Pos2::new(
                 full.min.x + (r.x - b.x) as f32 * sx,
@@ -215,14 +221,16 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
     };
     if let Some(r) = hl {
         let sr = to_screen(r);
+        let fw = full.width().max(1.0);
+        let fh = full.height().max(1.0);
         let sub = Rect::from_min_max(
             Pos2::new(
-                (sr.min.x - full.min.x) / full.width(),
-                (sr.min.y - full.min.y) / full.height(),
+                ((sr.min.x - full.min.x) / fw).clamp(0.0, 1.0),
+                ((sr.min.y - full.min.y) / fh).clamp(0.0, 1.0),
             ),
             Pos2::new(
-                (sr.max.x - full.min.x) / full.width(),
-                (sr.max.y - full.min.y) / full.height(),
+                ((sr.max.x - full.min.x) / fw).clamp(0.0, 1.0),
+                ((sr.max.y - full.min.y) / fh).clamp(0.0, 1.0),
             ),
         );
         painter.image(ov.tex.id(), sr, sub, Color32::WHITE);
@@ -247,13 +255,20 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
         let label = format!("{} × {}  ·  {mode_hint}", r.w, r.h);
         let font = egui::FontId::proportional(12.5);
         let g = painter.layout_no_wrap(label, font, Color32::WHITE);
+        let pill_sz = g.size() + egui::vec2(16.0, 8.0);
         let above = sr.min.y - full.min.y > 30.0;
-        let at = if above {
+        let mut at = if above {
             sr.min + egui::vec2(0.0, -28.0)
         } else {
             sr.min + egui::vec2(6.0, 6.0)
         };
-        let pill = Rect::from_min_size(at, g.size() + egui::vec2(16.0, 8.0));
+        at.x = at
+            .x
+            .clamp(full.min.x + 4.0, (full.max.x - pill_sz.x - 4.0).max(full.min.x + 4.0));
+        at.y = at
+            .y
+            .clamp(full.min.y + 4.0, (full.max.y - pill_sz.y - 4.0).max(full.min.y + 4.0));
+        let pill = Rect::from_min_size(at, pill_sz);
         painter.rect_filled(pill, 6.0, Color32::from_rgba_unmultiplied(38, 38, 38, 240));
         painter.galley(pill.min + egui::vec2(8.0, 4.0), g, Color32::WHITE);
     }
@@ -268,15 +283,19 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
     if !on_bar && ov.pick_mode != PickMode::Fullscreen {
         draw_magnifier(painter, full, &ov.lens, pos, b, accent);
     }
-    if released && !on_bar {
-        let started = ov.start.take();
+    if released && on_bar {
+        ov.start = None;
+    } else if released && !on_bar {
+        let Some(started) = ov.start.take() else {
+            return Outcome::None;
+        };
         if ov.pick_mode == PickMode::Fullscreen {
             let rect = monitor_rect(to_phys(pos));
             return Outcome::Pick(Selection::Region { rect });
         }
         if let Some(r) = hl {
             if ov.pick_mode == PickMode::Auto
-                && started.is_some_and(|s| (pos - s).length() > DRAG_MIN_PX)
+                && (pos - started).length() > DRAG_MIN_PX
                 && r.w > 0
                 && r.h > 0
             {
@@ -304,7 +323,10 @@ fn draw_magnifier(
     let fy = (pos.y - full.min.y) / full.height().max(1.0);
     let hw = px / 2.0 / bounds.w.max(1) as f32;
     let hh = px / 2.0 / bounds.h.max(1) as f32;
-    let uv = Rect::from_min_max(Pos2::new(fx - hw, fy - hh), Pos2::new(fx + hw, fy + hh));
+    let uv = Rect::from_min_max(
+        Pos2::new((fx - hw).clamp(0.0, 1.0), (fy - hh).clamp(0.0, 1.0)),
+        Pos2::new((fx + hw).clamp(0.0, 1.0), (fy + hh).clamp(0.0, 1.0)),
+    );
     let mut at = pos + egui::vec2(24.0, 24.0);
     if at.x + lens > full.max.x {
         at.x = pos.x - 24.0 - lens;

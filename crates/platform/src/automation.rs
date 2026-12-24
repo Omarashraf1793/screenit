@@ -215,7 +215,7 @@ fn read_element(el: &IUIAutomationElement, depth: u8) -> Option<UiElement> {
                 .chars()
                 .take(80)
                 .collect(),
-            rect: if w > 0 && h > 0 && r.left > -30000 {
+            rect: if w > 0 && h > 0 && crate::window::is_on_virtual_screen(r.left, r.top) {
                 Rect::new(r.left, r.top, w as u32, h as u32)
             } else {
                 Rect::default()
@@ -361,6 +361,7 @@ struct Watch {
     /// Packed cursor position this driver last claimed (`x << 32 | y`), or `NONE`.
     last: AtomicI64,
     tripped: AtomicBool,
+    shutdown: AtomicBool,
     /// Ignore takeover samples until this millisecond, so our own jump can land.
     ignore_until: AtomicU64,
     started: Instant,
@@ -389,8 +390,11 @@ fn drifted(home: (i32, i32), cursor: (i32, i32)) -> bool {
 /// once the pointer stays away from where this driver put it.
 fn cursor_watch(w: Arc<Watch>) {
     let mut away = 0u8;
-    loop {
+    while !w.shutdown.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(20));
+        if w.shutdown.load(Ordering::SeqCst) {
+            break;
+        }
         if w.tripped.load(Ordering::SeqCst) {
             away = 0;
             continue;
@@ -505,6 +509,7 @@ impl Win32Input {
         let watch = Arc::new(Watch {
             last: AtomicI64::new(NONE),
             tripped: AtomicBool::new(false),
+            shutdown: AtomicBool::new(false),
             ignore_until: AtomicU64::new(0),
             started: Instant::now(),
             abort: Mutex::new(None),
@@ -605,7 +610,12 @@ fn vk_of(key: &Key) -> Option<(u16, bool)> {
             },
             false,
         ),
-        Key::Function(n) => (VK_F1 + u16::from(n.saturating_sub(1)), false),
+        Key::Function(n) => {
+            if !(1..=24).contains(n) {
+                return None;
+            }
+            (VK_F1 + u16::from(n - 1), false)
+        }
         Key::Char(c) => {
             let mut buf = [0u16; 2];
             let u = c.encode_utf16(&mut buf);
@@ -648,8 +658,12 @@ impl InputDriver for Win32Input {
         self.press(MouseButton::Left, true)?;
         let steps = 24;
         for i in 1..=steps {
-            let x = from.0 + (to.0 - from.0) * i / steps;
-            let y = from.1 + (to.1 - from.1) * i / steps;
+            let x = (i64::from(from.0)
+                + (i64::from(to.0) - i64::from(from.0)) * i64::from(i) / i64::from(steps))
+                as i32;
+            let y = (i64::from(from.1)
+                + (i64::from(to.1) - i64::from(from.1)) * i64::from(i) / i64::from(steps))
+                as i32;
             if let Err(e) = self.stop_check().and_then(|()| self.put_cursor(x, y)) {
                 let _ = self.press(MouseButton::Left, false);
                 return Err(e);
@@ -758,6 +772,12 @@ impl InputDriver for Win32Input {
 
     fn user_stop(&self) {
         self.watch.tripped.store(true, Ordering::SeqCst);
+    }
+}
+
+impl Drop for Win32Input {
+    fn drop(&mut self) {
+        self.watch.shutdown.store(true, Ordering::SeqCst);
     }
 }
 

@@ -151,9 +151,7 @@ fn play_loop(rx: Receiver<Cmd>) {
                     Ok(next) => (next, Ok(())),
                     Err(e) => (None, Err(e)),
                 };
-                if ack.send(result).is_err() {
-                    break;
-                }
+                let _ = ack.send(result);
                 out = next;
             }
             Some(Cmd::Pause | Cmd::Stop) => out = None,
@@ -226,7 +224,6 @@ const MAX_DECODE_SAMPLES: usize = 48_000 * 2 * 60 * 30;
 
 /// Decode the whole audio track to interleaved 48 kHz stereo samples. No track gives an empty vec.
 pub(crate) fn decode_all(path: &Path) -> Result<Vec<i16>, RecordError> {
-    use windows::Win32::Media::MediaFoundation::MF_SOURCE_READER_FLAG;
     crate::mf::init_mf()?;
     let Some(reader) = open_audio(path)? else {
         return Ok(Vec::new());
@@ -263,7 +260,12 @@ pub(crate) fn decode_all(path: &Path) -> Result<Vec<i16>, RecordError> {
                 }
                 buf.Unlock().map_err(err)?;
             }
-            if flags & (MF_SOURCE_READER_FLAG(2).0 as u32) != 0 {
+            const FLAG_ERROR: u32 = 0x0000_0001;
+            const FLAG_EOS: u32 = 0x0000_0002;
+            if flags & FLAG_ERROR != 0 {
+                return Err(err("audio stream error"));
+            }
+            if flags & FLAG_EOS != 0 {
                 break;
             }
         }

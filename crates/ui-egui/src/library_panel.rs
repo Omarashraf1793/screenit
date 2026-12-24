@@ -37,6 +37,18 @@ pub(crate) fn group_by_day(entries: &[Value]) -> Vec<(String, Vec<&Value>)> {
     groups
 }
 
+fn same_path_str(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        let s = s.replace('/', "\\");
+        if cfg!(windows) {
+            s.to_ascii_lowercase()
+        } else {
+            s
+        }
+    };
+    norm(a) == norm(b)
+}
+
 impl UiApp {
     /// Enqueue an async thumbnail decode for a library or Recent Captures entry.
     pub(crate) fn queue_thumb(&mut self, e: &Value, ctx: &egui::Context) {
@@ -45,39 +57,67 @@ impl UiApp {
             return;
         }
         if e["kind"].as_str() == Some("text") {
-            self.thumbs.insert(id, None);
+            self.store_thumb(id, None);
             return;
         }
         let Some(p) = e["path"].as_str() else {
-            self.thumbs.insert(id, None);
+            self.store_thumb(id, None);
             return;
         };
         let is_video = e["kind"].as_str() == Some("video");
-        self.thumb_pending.insert(id);
-        self.video_worker.request_lib_thumb(
+        if self.video_worker.request_lib_thumb(
             LibThumbReq {
                 id,
                 path: PathBuf::from(p),
                 is_video,
             },
             ctx,
-        );
+        ) {
+            self.thumb_pending.insert(id);
+        }
+    }
+
+    pub(crate) fn store_thumb(&mut self, id: u64, tex: Option<egui::TextureHandle>) {
+        const MAX_THUMBS: usize = 200;
+        self.thumb_order.retain(|&x| x != id);
+        self.thumb_order.push_back(id);
+        self.thumbs.insert(id, tex);
+        while self.thumb_order.len() > MAX_THUMBS {
+            if let Some(old) = self.thumb_order.pop_front() {
+                self.thumbs.remove(&old);
+            }
+        }
     }
 
     /// Full library view: captures grouped by day, newest first, with async thumbnails.
     pub(crate) fn library_view(&mut self, ui: &mut egui::Ui) {
-        let params = if self.lib_query.is_empty() {
-            json!({})
-        } else {
-            json!({"text": self.lib_query})
-        };
-        let entries = self
-            .session
-            .dispatch("library.list", &params)
-            .ok()
-            .and_then(|v| v.get("entries").cloned())
-            .and_then(|v| v.as_array().cloned())
-            .unwrap_or_default();
+        let stale = self.lib_cache.0 != self.doc_rev
+            || self.lib_cache.1 != self.lib_query
+            || self
+                .lib_cache
+                .2
+                .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(1500));
+        if stale {
+            let params = if self.lib_query.is_empty() {
+                json!({})
+            } else {
+                json!({"text": self.lib_query})
+            };
+            let fresh = self
+                .session
+                .dispatch("library.list", &params)
+                .ok()
+                .and_then(|v| v.get("entries").cloned())
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            self.lib_cache = (
+                self.doc_rev,
+                self.lib_query.clone(),
+                Some(std::time::Instant::now()),
+                fresh,
+            );
+        }
+        let entries = self.lib_cache.3.clone();
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(screenit_i18n::t("lib.title"))
@@ -156,10 +196,11 @@ impl UiApp {
                                 let id = e["id"].as_u64().unwrap_or(0);
                                 self.queue_thumb(e, &ctx);
                                 ui.push_id(id, |ui| {
-                                    let resp = self.card(ui, e, id);
+                                    let (resp, title_str) = self.card_base(ui, e, id);
                                     let title =
                                         e["title"].as_str().unwrap_or("(untitled)").to_string();
                                     let mut del_clicked = false;
+                                    let mut del_hovered = false;
                                     if ui.rect_contains_pointer(resp.rect) {
                                         let btn = egui::Rect::from_min_size(
                                             egui::pos2(
@@ -173,10 +214,11 @@ impl UiApp {
                                             ui.scope_id().with(("lib-del", id)),
                                             egui::Sense::click(),
                                         );
+                                        del_hovered = dr.hovered();
                                         ui.painter().rect_filled(
                                             btn,
                                             4.0,
-                                            if dr.hovered() {
+                                            if del_hovered {
                                                 theme::DANGER
                                             } else {
                                                 egui::Color32::from_black_alpha(180)
@@ -191,6 +233,9 @@ impl UiApp {
                                         if dr.on_hover_text("Delete capture").clicked() {
                                             del_clicked = true;
                                         }
+                                    }
+                                    if !del_hovered {
+                                        resp.clone().on_hover_text(title_str);
                                     }
                                     if del_clicked {
                                         self.delete_confirm = Some((id, title.clone()));
@@ -259,8 +304,9 @@ impl UiApp {
         let target = if self.video_editor.is_open() {
             Some(self.video_editor.path.clone())
         } else {
-            self.last_saved
+            self.open_source_path
                 .as_ref()
+                .or(self.last_saved.as_ref())
                 .map(|p| p.to_string_lossy().into_owned())
         };
         let Some(target) = target else {
@@ -274,7 +320,10 @@ impl UiApp {
             .and_then(|v| v.get("entries").cloned())
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
-        if let Some(e) = entries.iter().find(|e| e["path"].as_str() == Some(&target)) {
+        if let Some(e) = entries
+            .iter()
+            .find(|e| e["path"].as_str().is_some_and(|p| same_path_str(p, &target)))
+        {
             let id = e["id"].as_u64().unwrap_or(0);
             let title = e["title"].as_str().unwrap_or("capture").to_string();
             if id != 0 {
@@ -298,23 +347,36 @@ impl UiApp {
         self.sel_synced = None;
         self.reading = None;
         self.last_saved = None;
+        self.open_source_path = None;
     }
 
     pub(crate) fn execute_delete_entry(&mut self, id: u64, delete_file: bool) {
         let removed_path = self
             .session
-            .dispatch("library.list", &json!({}))
-            .ok()
-            .and_then(|v| v.get("entries").cloned())
-            .and_then(|v| v.as_array().cloned())
-            .and_then(|list| {
-                list.into_iter()
-                    .find(|e| e["id"].as_u64() == Some(id))
-                    .and_then(|e| e["path"].as_str().map(str::to_string))
-            });
+            .library
+            .get(id)
+            .map(|e| e.path.to_string_lossy().into_owned());
+        let matches_video = removed_path.as_deref().is_some_and(|p| {
+            self.video_editor.is_open() && same_path_str(&self.video_editor.path, p)
+        });
+        let matches_saved = removed_path.as_deref().is_some_and(|p| {
+            self.open_source_path
+                .as_deref()
+                .is_some_and(|l| same_path_str(&l.to_string_lossy(), p))
+                || self
+                    .last_saved
+                    .as_deref()
+                    .is_some_and(|l| same_path_str(&l.to_string_lossy(), p))
+        });
+        if matches_video {
+            // Release any open media handle before removing the file on Windows.
+            self.video_editor.close(&mut self.session);
+        }
         self.thumbs.remove(&id);
+        self.thumb_order.retain(|&x| x != id);
         self.thumb_pending.remove(&id);
         self.recent_cache.1 = None;
+        self.lib_cache.2 = None;
         if self
             .run(
                 "library.delete",
@@ -322,19 +384,7 @@ impl UiApp {
             )
             .is_some()
         {
-            let matches_saved = removed_path.as_deref().is_some_and(|p| {
-                self.last_saved
-                    .as_deref()
-                    .is_some_and(|l| l.to_string_lossy().eq_ignore_ascii_case(p))
-            });
-            let matches_video = removed_path
-                .as_deref()
-                .is_some_and(|p| self.video_editor.is_open() && self.video_editor.path == p);
-            let lib_empty = self.session.library.is_empty();
-            if matches_video || (lib_empty && self.video_editor.is_open()) {
-                self.video_editor.close(&mut self.session);
-            }
-            if matches_saved || lib_empty {
+            if matches_saved {
                 self.clear_open_image();
             }
             self.status = if delete_file {
@@ -374,7 +424,9 @@ impl UiApp {
         if e["kind"].as_str() == Some("text") {
             self.video_editor.close(&mut self.session);
             self.clear_open_image();
-            self.last_saved = e["path"].as_str().map(PathBuf::from);
+            let p = e["path"].as_str().map(PathBuf::from);
+            self.last_saved = p.clone();
+            self.open_source_path = p;
             let body = e["body"].as_str().unwrap_or("").to_string();
             self.reading = Some(screenit_i18n::display(&body));
             self.enter_view(ctx, View::Editor);
@@ -382,30 +434,40 @@ impl UiApp {
             return;
         }
         self.reading = None;
+        self.gesture = None;
+        self.drag = None;
+        self.pen.clear();
         if e["kind"].as_str() == Some("video") {
             let path = e["path"].as_str().unwrap_or_default().to_string();
+            self.selected = None;
+            self.editing = None;
+            self.sel_synced = None;
+            self.open_source_path = Some(PathBuf::from(&path));
             self.open_video_in_editor(ctx, &path, None);
         } else if self.run("library.open", json!({"id": id})).is_some() {
             self.video_editor.close(&mut self.session);
             self.selected = None;
             self.editing = None;
             self.sel_synced = None;
-            self.last_saved = e["path"].as_str().map(PathBuf::from);
+            let p = e["path"].as_str().map(PathBuf::from);
+            self.last_saved = p.clone();
+            self.open_source_path = p;
             self.fit = true;
             self.enter_view(ctx, View::Editor);
             self.status = "Opened from library".into();
         }
     }
 
-    /// Saved grab, shown in place of the canvas. The text is already shaped for display.
+    /// Saved grab, shown in place of the canvas (read-only). The text is already shaped.
     pub(crate) fn text_view(&mut self, ui: &mut egui::Ui) {
-        let Some(text) = &mut self.reading else {
+        let Some(text) = &self.reading else {
             return;
         };
+        let mut shown = text.as_str();
         egui::Frame::default().inner_margin(18).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.add(
-                    egui::TextEdit::multiline(text)
+                    egui::TextEdit::multiline(&mut shown)
                         .desired_width(f32::INFINITY)
                         .desired_rows(24)
                         .font(egui::TextStyle::Body),
@@ -415,11 +477,12 @@ impl UiApp {
     }
 
     /// One library card: rounded thumbnail, capture time and title.
-    fn card(&self, ui: &mut egui::Ui, e: &Value, id: u64) -> egui::Response {
+    fn card_base(&self, ui: &mut egui::Ui, e: &Value, id: u64) -> (egui::Response, String) {
         let size = egui::vec2(THUMB_W, THUMB_H + 48.0);
         let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+        let title = e["title"].as_str().unwrap_or("(untitled)").to_string();
         if !ui.is_rect_visible(rect) {
-            return resp;
+            return (resp, title);
         }
         let p = ui.painter();
         let hovered = resp.hovered();
@@ -482,7 +545,8 @@ impl UiApp {
             } else {
                 thumb.min + egui::vec2(8.0, 8.0)
             };
-            p.galley(origin, galley, theme::TEXT);
+            p.with_clip_rect(thumb.shrink(4.0))
+                .galley(origin, galley, theme::TEXT);
         } else if e["kind"].as_str() == Some("video") {
             let c = thumb.center();
             p.circle_filled(c, 19.0, egui::Color32::from_black_alpha(150));
@@ -506,21 +570,22 @@ impl UiApp {
         } else {
             (rect.min.x + 12.0, egui::Align2::LEFT_CENTER)
         };
-        p.text(
+        let text_clip = p.with_clip_rect(rect.shrink(4.0));
+        text_clip.text(
             egui::pos2(x, thumb.max.y + 14.0),
             align,
             time,
             egui::FontId::proportional(13.5),
             theme::TEXT,
         );
-        p.text(
+        text_clip.text(
             egui::pos2(x, thumb.max.y + 32.0),
             align,
             screenit_i18n::display(&short),
             egui::FontId::proportional(11.5),
             theme::MUTED,
         );
-        resp.on_hover_text(title)
+        (resp, title)
     }
 }
 

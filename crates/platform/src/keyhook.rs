@@ -6,9 +6,9 @@
 //!
 //! Both report the same press, so presses closer together than `DEBOUNCE_MS` count once.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -27,14 +27,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 type Callback = Box<dyn Fn() + Send + 'static>;
 
 static ON_PRINT: OnceLock<Mutex<Option<Callback>>> = OnceLock::new();
+static HOOK_STARTED: AtomicBool = AtomicBool::new(false);
+static MONO_ORIGIN: OnceLock<Instant> = OnceLock::new();
 static LAST_FIRE_MS: AtomicU64 = AtomicU64::new(0);
 const DEBOUNCE_MS: u64 = 600;
 
 fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+    let origin = MONO_ORIGIN.get_or_init(Instant::now);
+    origin.elapsed().as_millis() as u64 + 1
 }
 
 fn held(vk: u16) -> bool {
@@ -51,11 +51,16 @@ fn no_modifiers() -> bool {
 /// Fire the callback unless the other listener already reported this press.
 fn fire() -> bool {
     let now = now_ms();
-    let last = LAST_FIRE_MS.load(Ordering::Relaxed);
-    if now.saturating_sub(last) < DEBOUNCE_MS {
+    let last = LAST_FIRE_MS.load(Ordering::Acquire);
+    if last != 0 && now.saturating_sub(last) < DEBOUNCE_MS {
         return true;
     }
-    LAST_FIRE_MS.store(now, Ordering::Relaxed);
+    if LAST_FIRE_MS
+        .compare_exchange(last, now, Ordering::AcqRel, Ordering::Relaxed)
+        .is_err()
+    {
+        return true;
+    }
     match ON_PRINT.get().map(|m| m.lock()) {
         Some(Ok(cb)) => match cb.as_ref() {
             Some(cb) => {
@@ -69,15 +74,19 @@ fn fire() -> bool {
 }
 
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // Print Screen often arrives as a key-up only. A down-only listener never sees it.
-    let edge = wparam as u32 == WM_KEYDOWN
-        || wparam as u32 == WM_SYSKEYDOWN
-        || wparam as u32 == WM_KEYUP
-        || wparam as u32 == WM_SYSKEYUP;
-    if code == HC_ACTION as i32 && edge {
+    // Only trigger on key-down (or Print Screen key-up if no modifier was recently held);
+    // ignore WM_KEYUP / WM_SYSKEYUP when Alt+PrintScreen is released out of order.
+    let is_down = wparam as u32 == WM_KEYDOWN || wparam as u32 == WM_SYSKEYDOWN;
+    let is_up = wparam as u32 == WM_KEYUP || wparam as u32 == WM_SYSKEYUP;
+    if code == HC_ACTION as i32 && (is_down || is_up) {
         // SAFETY: for HC_ACTION, `lparam` points at a KBDLLHOOKSTRUCT owned by the system.
-        let vk = unsafe { (*(lparam as *const KBDLLHOOKSTRUCT)).vkCode };
-        if vk == VK_SNAPSHOT as u32 && no_modifiers() && fire() {
+        let kb = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
+        let sys_alt = (kb.flags & 0x20) != 0; // LLKHF_ALTDOWN
+        if kb.vkCode == VK_SNAPSHOT as u32 && !sys_alt && no_modifiers() && is_down && fire() {
+            return 1;
+        }
+        // Fallback for keyboards/drivers that only send Print Screen key-up with no modifiers.
+        if kb.vkCode == VK_SNAPSHOT as u32 && !sys_alt && no_modifiers() && is_up && fire() {
             return 1;
         }
     }
@@ -99,7 +108,10 @@ unsafe extern "system" fn wnd_proc(h: HWND, msg: u32, wparam: WPARAM, lparam: LP
                 std::mem::size_of::<RAWINPUTHEADER>() as u32,
             )
         };
-        if n != u32::MAX && raw.header.dwType == RIM_TYPEKEYBOARD {
+        if n != u32::MAX
+            && (n as usize) >= std::mem::size_of::<RAWINPUTHEADER>()
+            && raw.header.dwType == RIM_TYPEKEYBOARD
+        {
             // SAFETY: header says this is keyboard data.
             let kb = unsafe { raw.data.keyboard };
             // Print Screen often arrives as a release only, so either edge counts (debounced).
@@ -124,7 +136,10 @@ fn raw_input_window() -> bool {
             lpszClassName: class.as_ptr(),
             ..std::mem::zeroed()
         };
-        RegisterClassW(&wc);
+        let atom = RegisterClassW(&wc);
+        if atom == 0 {
+            return false;
+        }
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
@@ -158,6 +173,9 @@ pub fn spawn_print_screen_hook(on_print: impl Fn() + Send + 'static) -> bool {
     let slot = ON_PRINT.get_or_init(|| Mutex::new(None));
     if let Ok(mut s) = slot.lock() {
         *s = Some(Box::new(on_print));
+    }
+    if HOOK_STARTED.swap(true, Ordering::AcqRel) {
+        return true;
     }
     let (tx, rx) = std::sync::mpsc::channel::<bool>();
     std::thread::spawn(move || {

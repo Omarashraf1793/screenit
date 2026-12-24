@@ -64,6 +64,8 @@ impl UiApp {
         let esc = screenit_platform::input::escape_pressed();
         if !run.started {
             run.esc_armed = Instant::now() >= run.next_at && !esc;
+        } else if !run.esc_armed && !esc {
+            run.esc_armed = true;
         }
         let stop = esc && run.started && run.esc_armed;
         if Instant::now() < run.next_at && !stop {

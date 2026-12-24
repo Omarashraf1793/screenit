@@ -184,14 +184,19 @@ impl Output {
                         if !image {
                             return Some(false);
                         }
-                        let tex: ID3D11Texture2D = resource.as_ref()?.cast().ok()?;
+                        let Some(res) = resource.as_ref() else {
+                            return Some(false);
+                        };
+                        let Ok(tex): Result<ID3D11Texture2D, _> = res.cast() else {
+                            return Some(false);
+                        };
                         let mut d = D3D11_TEXTURE2D_DESC::default();
                         tex.GetDesc(&mut d);
-                        if d.Format != DXGI_FORMAT_B8G8R8A8_UNORM
-                            || d.Width != live.width
-                            || d.Height != live.height
-                        {
-                            return None; // HDR / mode change: leave it to GDI
+                        if d.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+                            return None; // HDR: leave it to GDI
+                        }
+                        if d.Width != live.width || d.Height != live.height {
+                            return Some(false); // transient mode change; handled below via Lost
                         }
                         live.context.CopyResource(&live.staging, &tex);
                         Some(true)
@@ -224,24 +229,31 @@ impl Output {
             } else {
                 let all = std::slice::from_raw_parts(mapped.pData as *const u8, total);
                 let (w, h) = (rect.w as usize, rect.h as usize);
-                let mut rgba = Vec::with_capacity(w * h * 4);
-                let mut ok = true;
-                for row in 0..h {
-                    let at = (y0 as usize + row) * pitch + x0 as usize * 4;
-                    match all.get(at..at + w * 4) {
-                        Some(line) => {
-                            for px in line.chunks_exact(4) {
-                                rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                let total_bytes = w.checked_mul(h).and_then(|p| p.checked_mul(4));
+                let mut rgba = Vec::new();
+                if let Some(tb) = total_bytes
+                    && rgba.try_reserve_exact(tb).is_ok()
+                {
+                    let mut ok = true;
+                    for row in 0..h {
+                        let at = (y0 as usize + row) * pitch + x0 as usize * 4;
+                        match all.get(at..at + w * 4) {
+                            Some(line) => {
+                                for px in line.chunks_exact(4) {
+                                    rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                                }
+                            }
+                            None => {
+                                ok = false;
+                                break;
                             }
                         }
-                        None => {
-                            ok = false;
-                            break;
-                        }
                     }
-                }
-                if ok {
-                    Raster::from_rgba(rect.w, rect.h, rgba).map_err(|_| Failure::Other)
+                    if ok {
+                        Raster::from_rgba(rect.w, rect.h, rgba).map_err(|_| Failure::Other)
+                    } else {
+                        Err(Failure::Other)
+                    }
                 } else {
                     Err(Failure::Other)
                 }

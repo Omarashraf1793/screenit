@@ -127,12 +127,16 @@ impl VideoEditor {
     }
 
     pub(crate) fn discard_edits(&mut self) {
+        if let Some(j) = self.job.take() {
+            j.cancel();
+        }
         self.cuts.clear();
         self.saved_cuts.clear();
         self.export_cuts_snapshot.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
         self.snap_handles_to_playhead();
+        self.progress = 0.0;
         self.message = None;
     }
 
@@ -183,8 +187,9 @@ impl VideoEditor {
         let p = PathBuf::from(path);
         worker.request_probe(self.job_id, p.clone(), ctx);
         // Fast 854px first frame immediately so editing starts without waiting on a full-res seek.
+        self.requested_ms = Some(0);
         self.requested_hi_res = false;
-        self.pending_hi_res = true;
+        self.pending_hi_res = false;
         worker.request_seek(self.job_id, p, 0, PREVIEW_DRAG_MAX_W, ctx);
         if known_duration_ms.is_some_and(|d| d > 1) {
             self.thumbs_requested = true;
@@ -205,7 +210,19 @@ impl VideoEditor {
         self.stop_audio(session);
         self.job_id = self.job_id.wrapping_add(1);
         self.path.clear();
+        self.duration_ms = 1;
+        self.has_audio = false;
+        self.pos_ms = 0;
+        self.requested_ms = None;
+        self.requested_hi_res = false;
+        self.pending_hi_res = false;
+        self.sel_start_ms = 0;
+        self.sel_end_ms = 0;
+        self.drag_mode = None;
+        self.thumbs_requested = false;
+        self.progress = 0.0;
         self.preview_tex = None;
+        self.preview_err = None;
         self.filmstrip = vec![None; FILMSTRIP_COUNT];
         self.cuts.clear();
         self.saved_cuts.clear();
@@ -311,6 +328,10 @@ impl VideoEditor {
     }
 
     fn push_undo(&mut self) {
+        const MAX_UNDO: usize = 100;
+        if self.undo_stack.len() >= MAX_UNDO {
+            self.undo_stack.remove(0);
+        }
         self.undo_stack.push(self.cuts.clone());
         self.redo_stack.clear();
     }
@@ -564,7 +585,7 @@ fn pick_drag_mode(origin: Pos2, track: Rect, ed: &VideoEditor, kept_len: u64) ->
     if origin.y < track.min.y + 2.0 && (origin.x - px).abs() <= 14.0 {
         return DragMode::Playhead;
     }
-    let (start_zone, end_zone, sx, _) = hit_zones(track, ed, kept_len);
+    let (start_zone, end_zone, sx, ex) = hit_zones(track, ed, kept_len);
     if !ed.has_selection() {
         if origin.x < sx && start_zone.contains(origin) {
             return DragMode::StartHandle;
@@ -574,9 +595,17 @@ fn pick_drag_mode(origin: Pos2, track: Rect, ed: &VideoEditor, kept_len: u64) ->
         }
         return DragMode::Playhead;
     }
-    if start_zone.contains(origin) {
+    let in_s = start_zone.contains(origin);
+    let in_e = end_zone.contains(origin);
+    if in_s && in_e {
+        if (origin.x - sx).abs() <= (origin.x - ex).abs() {
+            DragMode::StartHandle
+        } else {
+            DragMode::EndHandle
+        }
+    } else if in_s {
         DragMode::StartHandle
-    } else if end_zone.contains(origin) {
+    } else if in_e {
         DragMode::EndHandle
     } else {
         DragMode::Playhead
@@ -712,6 +741,7 @@ fn apply_timeline_input(
     track: Rect,
     hover: Option<Pos2>,
     hovered_cut: Option<usize>,
+    blocked: bool,
 ) -> (TimelineOutcome, Option<String>) {
     let mut out = TimelineOutcome {
         scrubbed: false,
@@ -740,7 +770,8 @@ fn apply_timeline_input(
 
     // Drive handle & playhead dragging directly from raw primary pointer state so grip is never
     // lost if the cursor moves slightly outside the filmstrip or past a selection threshold.
-    if ed.drag_mode.is_none()
+    if !blocked
+        && ed.drag_mode.is_none()
         && pressed
         && let Some(origin) = press_origin.or(hover)
         && track
@@ -817,7 +848,11 @@ fn apply_timeline_drag(ed: &mut VideoEditor, m: u64) {
     }
 }
 
-fn draw_snagit_timeline(ui: &mut egui::Ui, ed: &mut VideoEditor) -> TimelineOutcome {
+fn draw_snagit_timeline(
+    ui: &mut egui::Ui,
+    ed: &mut VideoEditor,
+    blocked: bool,
+) -> TimelineOutcome {
     let width = ui.available_width().max(180.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TIMELINE_H + 28.0), Sense::hover());
     // Constant explicit Id so the timeline widget never resets identity mid-drag.
@@ -860,7 +895,8 @@ fn draw_snagit_timeline(ui: &mut egui::Ui, ed: &mut VideoEditor) -> TimelineOutc
     let hovered_cut = paint_cut_seams(p, track, ed, kept_len, hover);
     // Apply pointer input before painting handles/playhead so the slider tracks the cursor on
     // the exact same frame with zero one-frame lag.
-    let (out, tip) = apply_timeline_input(&resp, ed, kept_len, track, hover, hovered_cut);
+    let (out, tip) =
+        apply_timeline_input(&resp, ed, kept_len, track, hover, hovered_cut, blocked);
     paint_handles(p, track, ed, kept_len, hover);
     if let Some(text) = tip {
         resp.on_hover_text(text);
@@ -875,6 +911,7 @@ impl UiApp {
         path: &str,
         duration_ms: Option<u64>,
     ) {
+        self.video_editor.stop_audio(&mut self.session);
         self.reading = None;
         self.video_editor
             .open(path, duration_ms, &self.video_worker, ctx);
@@ -884,7 +921,11 @@ impl UiApp {
     }
 
     pub(crate) fn video_shortcuts(&mut self, ctx: &egui::Context) {
-        if !self.video_editor.is_open() || ctx.memory(|m| m.focused().is_some()) {
+        if !self.video_editor.is_open()
+            || self.unsaved_action.is_some()
+            || self.delete_confirm.is_some()
+            || ctx.wants_keyboard_input()
+        {
             return;
         }
         let (keys, ctrl, shift) = ctx.input(|i| {
@@ -923,7 +964,6 @@ impl UiApp {
                 egui::Key::ArrowLeft => {
                     let step = if shift { 100 } else { 1000 };
                     self.video_editor.pos_ms = self.video_editor.pos_ms.saturating_sub(step);
-                    self.video_editor.snap_handles_to_playhead();
                     self.video_editor.playing = false;
                     play_req = Some(false);
                     seek_req = true;
@@ -933,7 +973,6 @@ impl UiApp {
                     let max = self.video_editor.duration_ms.saturating_sub(1);
                     self.video_editor.pos_ms =
                         self.video_editor.pos_ms.saturating_add(step).min(max);
-                    self.video_editor.snap_handles_to_playhead();
                     self.video_editor.playing = false;
                     play_req = Some(false);
                     seek_req = true;
@@ -1117,7 +1156,10 @@ impl UiApp {
         ui.add_space(4.0);
 
         let was_dragging = self.video_editor.drag_mode.is_some();
-        let outcome = draw_snagit_timeline(ui, &mut self.video_editor);
+        let blocked = self.unsaved_action.is_some()
+            || self.delete_confirm.is_some()
+            || egui::Popup::is_any_open(ctx);
+        let outcome = draw_snagit_timeline(ui, &mut self.video_editor, blocked);
         let seek_now = outcome.scrubbed && self.video_editor.drag_mode.is_some();
         if outcome.scrubbed {
             play_at = None;
@@ -1270,9 +1312,17 @@ impl UiApp {
                 }
             });
             if let Some(out) = reopen {
-                self.video_editor.stop_audio(&mut self.session);
-                self.video_editor
-                    .open(&out, None, &self.video_worker, ui.ctx());
+                if self.video_editor.has_unsaved_edits() {
+                    let entry = json!({
+                        "id": 0,
+                        "kind": "video",
+                        "path": out,
+                        "title": out,
+                    });
+                    self.unsaved_action = Some(crate::UnsavedAction::OpenEntry(0, vec![entry]));
+                } else {
+                    self.open_video_in_editor(ui.ctx(), &out, None);
+                }
             }
         }
         (play_at, pause)
@@ -1332,7 +1382,7 @@ impl UiApp {
     }
 
     pub(crate) fn export_video_smart(&mut self) {
-        if !self.video_editor.is_open() {
+        if !self.video_editor.is_open() || self.video_editor.job.is_some() {
             return;
         }
         let src = PathBuf::from(&self.video_editor.path);

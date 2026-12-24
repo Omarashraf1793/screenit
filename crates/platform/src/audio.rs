@@ -7,7 +7,7 @@ use screenit_record::RecordError;
 use screenit_record::audio::{CHANNELS, RATE};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, SyncSender, TrySendError, channel, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
@@ -139,7 +139,7 @@ pub(crate) struct AudioCapture {
 
 impl AudioCapture {
     pub fn open(kind: AudioKind) -> Result<Self, RecordError> {
-        let (tx, rx) = channel();
+        let (tx, rx) = sync_channel(64);
         let (ready_tx, ready_rx) = channel();
         let stop = Arc::new(AtomicBool::new(false));
         let st = stop.clone();
@@ -172,8 +172,8 @@ impl Drop for AudioCapture {
 
 fn pump(
     kind: AudioKind,
-    tx: Sender<Vec<i16>>,
-    ready: Sender<Result<(), RecordError>>,
+    tx: SyncSender<Vec<i16>>,
+    ready: std::sync::mpsc::Sender<Result<(), RecordError>>,
     stop: Arc<AtomicBool>,
 ) {
     let (client, cap) = match open_client(&kind) {
@@ -213,7 +213,7 @@ fn pump(
                 let _ = cap.ReleaseBuffer(frames);
                 v
             };
-            if tx.send(packet).is_err() {
+            if let Err(TrySendError::Disconnected(_)) = tx.try_send(packet) {
                 break 'outer;
             }
         }

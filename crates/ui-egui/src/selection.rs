@@ -164,7 +164,8 @@ fn handle_points(sel: &Sel, to_screen: &impl Fn(Pos2) -> Pos2) -> Vec<(Handle, P
 pub(crate) fn grab(sel: &Sel, p: Pos2, to_screen: &impl Fn(Pos2) -> Pos2) -> Option<Gesture> {
     handle_points(sel, to_screen)
         .into_iter()
-        .find(|(_, s)| s.distance(p) <= GRAB)
+        .filter(|(_, s)| s.distance(p) <= GRAB)
+        .min_by(|(_, a), (_, b)| a.distance(p).total_cmp(&b.distance(p)))
         .map(|(h, _)| match h {
             Handle::Rotate => Gesture::Rotate { last: f32::NAN },
             Handle::End(e) => Gesture::End(e),
@@ -226,6 +227,9 @@ pub(crate) fn drag(app: &mut UiApp, g: &mut Gesture, sel: &Sel, now: Pos2, delta
         }
         Gesture::Rotate { last } => {
             let c = sel.center();
+            if (now - c).length() < 1.0 {
+                return;
+            }
             let ang = (now.y - c.y).atan2(now.x - c.x).to_degrees();
             if last.is_finite() {
                 let d = wrap_deg(ang - *last);
@@ -300,14 +304,21 @@ pub(crate) fn paint(
         }
     }
     if editing {
-        // A dotted second outline marks the text box as being typed into.
-        let r = Rect::from_two_pos(to_screen(sel.geom.min), to_screen(sel.geom.max)).expand(3.0);
-        painter.rect_stroke(
-            r,
-            2.0,
+        // A second outline marks the text box as being typed into (tracks rotation).
+        let pad = 3.0;
+        let corners: Vec<Pos2> = [
+            Pos2::new(sel.geom.min.x - pad, sel.geom.min.y - pad),
+            Pos2::new(sel.geom.max.x + pad, sel.geom.min.y - pad),
+            Pos2::new(sel.geom.max.x + pad, sel.geom.max.y + pad),
+            Pos2::new(sel.geom.min.x - pad, sel.geom.max.y + pad),
+        ]
+        .into_iter()
+        .map(|p| to_screen(sel.world(p)))
+        .collect();
+        painter.add(egui::Shape::closed_line(
+            corners,
             Stroke::new(1.0, Color32::from_white_alpha(120)),
-            egui::StrokeKind::Outside,
-        );
+        ));
     }
 }
 
@@ -328,20 +339,32 @@ pub(crate) fn text_input(app: &mut UiApp, ctx: &egui::Context, id: u64) -> bool 
     else {
         return true;
     };
+    const MAX_TEXT_CHARS: usize = 8192;
     let before = text.clone();
     let mut done = false;
     for e in events {
         match e {
             egui::Event::Text(s) | egui::Event::Paste(s) => {
-                text.extend(s.chars().filter(|c| !c.is_control() || *c == '\n'));
+                let avail = MAX_TEXT_CHARS.saturating_sub(text.chars().count());
+                if avail > 0 {
+                    text.extend(
+                        s.chars()
+                            .filter(|c| !c.is_control() || *c == '\n')
+                            .take(avail),
+                    );
+                }
             }
             egui::Event::Key {
                 key, pressed: true, ..
             } => match key {
                 egui::Key::Backspace => {
-                    text.pop();
+                    pop_grapheme_like(&mut text);
                 }
-                egui::Key::Enter => text.push('\n'),
+                egui::Key::Enter => {
+                    if text.chars().count() < MAX_TEXT_CHARS {
+                        text.push('\n');
+                    }
+                }
                 egui::Key::Escape => done = true,
                 _ => {}
             },
@@ -356,6 +379,23 @@ pub(crate) fn text_input(app: &mut UiApp, ctx: &egui::Context, id: u64) -> bool 
         );
     }
     done
+}
+
+/// Pop one user-perceived character, stripping trailing combining marks and variation selectors.
+fn pop_grapheme_like(s: &mut String) {
+    while let Some(c) = s.pop() {
+        let mark = matches!(
+            c,
+            '\u{0300}'..='\u{036f}'
+                | '\u{064b}'..='\u{065f}'
+                | '\u{0670}'
+                | '\u{fe0e}'..='\u{fe0f}'
+                | '\u{200d}'
+        );
+        if !mark {
+            break;
+        }
+    }
 }
 
 /// A blinking caret at the end of the text being typed.

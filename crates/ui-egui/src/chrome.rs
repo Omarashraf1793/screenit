@@ -242,7 +242,9 @@ impl UiApp {
         });
         s.general.after_capture = if open_editor { "editor" } else { "silent" }.to_string();
         if s != self.session.settings {
-            let _ = self.session.replace_settings(s);
+            if let Err(e) = self.session.replace_settings(s) {
+                self.status = e.to_string();
+            }
             self.sync_auto_save_pref();
         }
         ui.add_space(10.0);
@@ -284,7 +286,9 @@ impl UiApp {
             let mut s = self.session.settings.clone();
             s.recording.microphone = self.rec_opts.mic;
             s.recording.system_audio = self.rec_opts.system;
-            let _ = self.session.replace_settings(s);
+            if let Err(e) = self.session.replace_settings(s) {
+                self.status = e.to_string();
+            }
         }
         ui.add_space(8.0);
         let r = &self.session.settings.recording;
@@ -340,7 +344,16 @@ impl UiApp {
             if compact_action(ui, Icon::Clipboard, &t("bar.paste"), sz).clicked()
                 && self.run("capture.import.clipboard", json!({})).is_some()
             {
+                self.video_editor.close(&mut self.session);
+                self.reading = None;
+                self.selected = None;
+                self.editing = None;
+                self.sel_synced = None;
+                self.gesture = None;
+                self.drag = None;
+                self.pen.clear();
                 self.last_saved = None;
+                self.open_source_path = None;
                 self.fit = true;
                 self.enter_view(ctx, View::Editor);
             }
@@ -474,12 +487,20 @@ impl UiApp {
                 }
             });
         } else {
-            if theme::icon_button(ui, Icon::Undo, &t("top.undo"), false, 30.0).clicked() {
-                self.run("edit.undo", json!({}));
-            }
-            if theme::icon_button(ui, Icon::Redo, &t("top.redo"), false, 30.0).clicked() {
-                self.run("edit.redo", json!({}));
-            }
+            let can_undo = self.session.history.can_undo();
+            let can_redo = self.session.history.can_redo();
+            ui.add_enabled_ui(can_undo, |ui| {
+                if theme::icon_button(ui, Icon::Undo, &t("top.undo"), false, 30.0).clicked() {
+                    self.run("edit.undo", json!({}));
+                    self.sel_synced = None;
+                }
+            });
+            ui.add_enabled_ui(can_redo, |ui| {
+                if theme::icon_button(ui, Icon::Redo, &t("top.redo"), false, 30.0).clicked() {
+                    self.run("edit.redo", json!({}));
+                    self.sel_synced = None;
+                }
+            });
         }
         ui.with_layout(crate::far_layout(), |ui| {
             if is_video {
@@ -517,13 +538,7 @@ impl UiApp {
             .on_hover_text(t("top.save.tip"))
             .clicked()
         {
-            let name = default_filename(screenit_format::EXT);
-            if let Some(path) =
-                self.ask_save_path("Save capture", &name, &[("screenIt capture", "*.scit")])
-                && self.run("doc.save", json!({"path": path})).is_some()
-            {
-                self.saved_to("Capture", &path);
-            }
+            self.save_scit();
         }
         if theme::pill_enabled(ui, Icon::Copy, &t("top.copy"), false, has_doc)
             .on_hover_text("Ctrl+C")
@@ -543,6 +558,16 @@ impl UiApp {
         ("TIFF", "*.tif;*.tiff"),
         ("WebP", "*.webp"),
     ];
+
+    pub(crate) fn save_scit(&mut self) {
+        let name = default_filename(screenit_format::EXT);
+        if let Some(path) =
+            self.ask_save_path("Save capture", &name, &[("screenIt capture", "*.scit")])
+            && self.run("doc.save", json!({"path": path})).is_some()
+        {
+            self.saved_to("Capture", &path);
+        }
+    }
 
     pub(crate) fn export_image(&mut self) {
         let name = default_filename("png");
@@ -707,20 +732,26 @@ impl UiApp {
 
     /// Push the panel's colour / thickness onto the selected object (one undo step per object
     /// while the controls are being dragged).
-    fn apply_selected_style(&mut self, info: &SelInfo) {
+    fn apply_selected_style(&mut self, info: &SelInfo, before: (Color32, f32)) {
         let Some(id) = self.selected else { return };
+        let color_changed = self.stroke != before.0;
+        let width_changed = self.width != before.1;
         let key = format!("style-{id}");
         if info.text {
-            self.run(
-                "editor.object.style",
-                json!({"id": id, "style": {"stroke": self.stroke_hex()}, "coalesce": key}),
-            );
-            let size = (self.width * 6.0).max(12.0);
-            self.run(
-                "editor.object.text",
-                json!({"id": id, "size": size, "coalesce": format!("size-{id}")}),
-            );
-        } else if info.styled {
+            if color_changed {
+                self.run(
+                    "editor.object.style",
+                    json!({"id": id, "style": {"stroke": self.stroke_hex()}, "coalesce": key}),
+                );
+            }
+            if width_changed {
+                let size = (self.width * 6.0).max(12.0);
+                self.run(
+                    "editor.object.text",
+                    json!({"id": id, "size": size, "coalesce": format!("size-{id}")}),
+                );
+            }
+        } else if info.styled && (color_changed || width_changed) {
             self.run(
                 "editor.object.style",
                 json!({
@@ -802,7 +833,7 @@ impl UiApp {
         }
         if let Some(i) = &info {
             if (self.stroke, self.width) != before {
-                self.apply_selected_style(i);
+                self.apply_selected_style(i, before);
             }
             if i.fillable {
                 let mut on = i.fill.is_some();
@@ -900,7 +931,10 @@ impl UiApp {
         crate::h_row(ui, |ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
             ui.painter().circle_filled(r.center(), 3.5, OK);
-            ui.label(egui::RichText::new(&self.status).size(12.0).color(MUTED));
+            ui.add(
+                egui::Label::new(egui::RichText::new(&self.status).size(12.0).color(MUTED))
+                    .truncate(),
+            );
             self.reveal_link(ui);
             ui.with_layout(crate::far_layout(), |ui| {
                 if self.view == View::Editor
@@ -936,14 +970,11 @@ impl UiApp {
         if stale {
             let fresh: Vec<serde_json::Value> = self
                 .session
-                .dispatch("library.list", &json!({}))
+                .dispatch("library.recent", &json!({"count": 14}))
                 .ok()
                 .and_then(|v| v.get("entries").cloned())
                 .and_then(|v| v.as_array().cloned())
-                .unwrap_or_default()
-                .into_iter()
-                .take(14)
-                .collect();
+                .unwrap_or_default();
             self.recent_cache = (self.doc_rev, Some(std::time::Instant::now()), fresh);
         }
         let entries = self.recent_cache.2.clone();
@@ -986,11 +1017,16 @@ impl UiApp {
                         let id = e["id"].as_u64().unwrap_or(0);
                         self.queue_thumb(e, ctx);
                         let is_active = open_video.as_deref().is_some_and(|p| {
-                            e["kind"].as_str() == Some("video") && e["path"].as_str() == Some(p)
+                            e["kind"].as_str() == Some("video")
+                                && e["path"].as_str().is_some_and(|ep| {
+                                    ep.replace('/', "\\")
+                                        .eq_ignore_ascii_case(&p.replace('/', "\\"))
+                                })
                         });
-                        let resp = self.recent_card(ui, e, id, is_active);
+                        let (resp, tip_text) = self.recent_card_base(ui, e, id, is_active);
                         let title = e["title"].as_str().unwrap_or("(untitled)").to_string();
                         let mut del = false;
+                        let mut del_hovered = false;
                         if ui.rect_contains_pointer(resp.rect) {
                             let btn = Rect::from_min_size(
                                 Pos2::new(resp.rect.max.x - 20.0, resp.rect.min.y + 4.0),
@@ -1001,10 +1037,11 @@ impl UiApp {
                                 ui.scope_id().with(("rec-del", id)),
                                 egui::Sense::click(),
                             );
+                            del_hovered = dr.hovered();
                             ui.painter().rect_filled(
                                 btn,
                                 3.0,
-                                if dr.hovered() {
+                                if del_hovered {
                                     theme::DANGER
                                 } else {
                                     Color32::from_black_alpha(190)
@@ -1019,6 +1056,9 @@ impl UiApp {
                             if dr.on_hover_text("Delete capture").clicked() {
                                 del = true;
                             }
+                        }
+                        if !del_hovered {
+                            resp.clone().on_hover_text(tip_text);
                         }
                         if del {
                             self.delete_confirm = Some((id, title.clone()));
@@ -1042,13 +1082,13 @@ impl UiApp {
         }
     }
 
-    fn recent_card(
+    fn recent_card_base(
         &self,
         ui: &mut egui::Ui,
         e: &serde_json::Value,
         id: u64,
         active: bool,
-    ) -> egui::Response {
+    ) -> (egui::Response, String) {
         let size = Vec2::new(96.0, 58.0);
         let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
         if ui.is_rect_visible(rect) {
@@ -1104,7 +1144,7 @@ impl UiApp {
         }
         let (_, time) = crate::library_panel::day_and_time(e["created"].as_i64().unwrap_or(0));
         let title = e["title"].as_str().unwrap_or("(untitled)");
-        resp.on_hover_text(format!("{title}  ·  {time}"))
+        (resp, format!("{title}  ·  {time}"))
     }
 
     pub(crate) fn rotate_selected(&mut self, delta: f32) {
@@ -1123,10 +1163,14 @@ impl UiApp {
     /// Editor keyboard shortcuts (ignored while a text field has focus or a text box is
     /// being typed into).
     pub(crate) fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.editing.is_some() || ctx.memory(|m| m.focused().is_some()) {
+        if self.editing.is_some()
+            || self.unsaved_action.is_some()
+            || self.delete_confirm.is_some()
+            || ctx.wants_keyboard_input()
+        {
             return;
         }
-        let (keys, ctrl, shift) = ctx.input(|i| {
+        let (keys, ctrl, shift, alt) = ctx.input(|i| {
             let keys: Vec<egui::Key> = i
                 .events
                 .iter()
@@ -1137,21 +1181,33 @@ impl UiApp {
                     _ => None,
                 })
                 .collect();
-            (keys, i.modifiers.command, i.modifiers.shift)
+            (keys, i.modifiers.command, i.modifiers.shift, i.modifiers.alt)
         });
         for k in keys {
             if ctrl {
                 match k {
                     egui::Key::Z if shift => {
                         self.run("edit.redo", json!({}));
+                        self.sel_synced = None;
                     }
                     egui::Key::Z => {
                         self.run("edit.undo", json!({}));
+                        self.sel_synced = None;
                     }
                     egui::Key::Y => {
                         self.run("edit.redo", json!({}));
+                        self.sel_synced = None;
                     }
-                    egui::Key::S => self.export_image(),
+                    egui::Key::S if shift => {
+                        if self.session.doc.is_some() {
+                            self.export_image();
+                        }
+                    }
+                    egui::Key::S => {
+                        if self.session.doc.is_some() {
+                            self.save_scit();
+                        }
+                    }
                     egui::Key::Num0 => self.fit = true,
                     egui::Key::Num1 => {
                         self.zoom = 1.0;
@@ -1159,6 +1215,9 @@ impl UiApp {
                     }
                     _ => {}
                 }
+                continue;
+            }
+            if alt {
                 continue;
             }
             match k {
@@ -1179,7 +1238,10 @@ impl UiApp {
                 self.tool = t.0;
             }
         }
-        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy))) {
+        if self.reading.is_none()
+            && self.session.doc.is_some()
+            && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Copy)))
+        {
             self.copy_doc();
         }
     }

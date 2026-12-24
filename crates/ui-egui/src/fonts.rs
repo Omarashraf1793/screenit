@@ -2,7 +2,33 @@
 //! Nothing is redistributed: the fonts come from the user's Windows installation.
 
 use eframe::egui;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+fn font_cache() -> &'static Mutex<HashMap<String, Arc<egui::FontData>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<egui::FontData>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn load_font(dir: &std::path::Path, names: &[&str]) -> Option<(String, Arc<egui::FontData>)> {
+    for name in names {
+        let key = format!("system-{name}");
+        if let Ok(g) = font_cache().lock()
+            && let Some(data) = g.get(&key)
+        {
+            return Some((key, Arc::clone(data)));
+        }
+        let Ok(bytes) = std::fs::read(dir.join(name)) else {
+            continue;
+        };
+        let data = Arc::new(egui::FontData::from_owned(bytes));
+        if let Ok(mut g) = font_cache().lock() {
+            g.insert(key.clone(), Arc::clone(&data));
+        }
+        return Some((key, data));
+    }
+    None
+}
 
 fn candidates(code: &str) -> &'static [&'static str] {
     match code.split('-').next().unwrap_or(code) {
@@ -24,14 +50,10 @@ pub fn install(ctx: &egui::Context, code: &str) {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "C:\\Windows".into())
         .join("Fonts");
-    for name in candidates(code) {
-        let Ok(bytes) = std::fs::read(dir.join(name)) else {
-            continue;
-        };
-        let key = format!("system-{name}");
-        defs.font_data
-            .insert(key.clone(), Arc::new(egui::FontData::from_owned(bytes)));
-        let primary = code.split('-').next().unwrap_or(code) == "ar";
+    let base = code.split('-').next().unwrap_or(code);
+    if let Some((key, data)) = load_font(&dir, candidates(code)) {
+        defs.font_data.insert(key.clone(), data);
+        let primary = base == "ar";
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
             let list = defs.families.entry(family).or_default();
             if primary {
@@ -43,7 +65,15 @@ pub fn install(ctx: &egui::Context, code: &str) {
                 list.push(key.clone());
             }
         }
-        break;
+    }
+    // Keep Arabic readable even when the UI is set to Chinese/Japanese.
+    if matches!(base, "ja" | "zh")
+        && let Some((key, data)) = load_font(&dir, &["tahoma.ttf", "arial.ttf"])
+    {
+        defs.font_data.entry(key.clone()).or_insert(data);
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            defs.families.entry(family).or_default().push(key.clone());
+        }
     }
     ctx.set_fonts(defs);
 }

@@ -11,10 +11,13 @@ pub struct Notice {
     pub until: Instant,
     /// Progress notice shown over a capture: excluded from screenshots, no Dismiss button.
     pub progress: bool,
+    pub excluded: bool,
 }
 
 /// Window title of the progress notice (unique so it can be found and hidden from capture).
 const PROGRESS_TITLE: &str = "screenIt scrolling";
+/// Window title of non-progress notices (distinct from the main window title).
+const NOTICE_TITLE: &str = "screenIt notice";
 
 impl Notice {
     /// "Scrolling capture: page N" while a scrolling capture runs.
@@ -24,6 +27,7 @@ impl Notice {
             detail: screenit_i18n::t("toast.scrolling.detail"),
             until: Instant::now() + Duration::from_secs(3),
             progress: true,
+            excluded: false,
         }
     }
 
@@ -40,6 +44,7 @@ impl Notice {
             detail: screenit_i18n::display(&preview),
             until: Instant::now() + Duration::from_secs(6),
             progress: false,
+            excluded: false,
         }
     }
 }
@@ -53,25 +58,43 @@ pub fn drive(app: &mut UiApp, ctx: &egui::Context) {
         return;
     }
     ctx.request_repaint_after(Duration::from_millis(200));
-    let (w, h) = ctx.input(|i| {
-        i.viewport()
-            .monitor_size
-            .map(|s| (s.x, s.y))
-            .unwrap_or((1280.0, 800.0))
-    });
+    let ppp = ctx.pixels_per_point().max(0.1);
+    let (ax, ay) = screenit_platform::window::cursor_pos().unwrap_or((0, 0));
+    let (ox, oy, w, h) = match screenit_platform::window::work_area_at(ax, ay) {
+        Some((wx, wy, ww, wh)) => (
+            wx as f32 / ppp,
+            wy as f32 / ppp,
+            ww.max(1) as f32 / ppp,
+            wh.max(1) as f32 / ppp,
+        ),
+        None => {
+            let (mw, mh) = ctx.input(|i| {
+                i.viewport()
+                    .monitor_size
+                    .map(|s| (s.x, s.y))
+                    .unwrap_or((1280.0, 800.0))
+            });
+            (0.0, 0.0, mw, mh)
+        }
+    };
+    let extra_lines = (notice.detail.chars().count() / 48).min(4) as f32;
+    let height = if notice.progress { 76.0 } else { 96.0 } + extra_lines * 16.0;
     let builder = ViewportBuilder::default()
         .with_title(if notice.progress {
             PROGRESS_TITLE
         } else {
-            "screenIt"
+            NOTICE_TITLE
         })
         .with_decorations(false)
         .with_always_on_top()
         .with_transparent(true)
         .with_taskbar(false)
         .with_active(false)
-        .with_inner_size([420.0, 92.0])
-        .with_position(Pos2::new((w - 448.0).max(16.0), (h - 150.0).max(16.0)));
+        .with_inner_size([420.0, height])
+        .with_position(Pos2::new(
+            (ox + w - 436.0).max(ox + 16.0),
+            (oy + h - height - 16.0).max(oy + 16.0),
+        ));
     let mut dismiss = false;
     ctx.show_viewport_immediate(ViewportId::from_hash_of("scit-toast"), builder, |ui, _| {
         egui::Frame::default()
@@ -100,9 +123,13 @@ pub fn drive(app: &mut UiApp, ctx: &egui::Context) {
                 });
             });
     });
-    if notice.progress {
-        // Keep the notice out of the pictures being taken (no-op until the window exists).
-        screenit_platform::window::exclude_from_capture(PROGRESS_TITLE);
+    if notice.progress && !notice.excluded {
+        // Keep the notice out of the pictures being taken (cached once applied).
+        if screenit_platform::window::exclude_from_capture(PROGRESS_TITLE)
+            && let Some(n) = &mut app.toast
+        {
+            n.excluded = true;
+        }
     }
     if dismiss {
         app.toast = None;

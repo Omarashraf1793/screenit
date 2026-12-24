@@ -9,7 +9,6 @@ screenit-capture = { workspace = true }
 screenit-record = { workspace = true }
 screenit-geom = { workspace = true }
 screenit-raster = { workspace = true }
-thiserror = { workspace = true }
 screenit-engine = { workspace = true }
 screenit-llm = { workspace = true }
 screenit-whisper = { workspace = true }

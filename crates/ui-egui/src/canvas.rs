@@ -31,7 +31,7 @@ pub fn show(app: &mut UiApp, ui: &mut egui::Ui) {
     }
     let (wheel, ctrl) = ui.input(|i| (i.smooth_scroll_delta.y, i.modifiers.command));
     if ctrl && wheel != 0.0 && ui.rect_contains_pointer(ui.max_rect()) {
-        app.zoom = (app.zoom * (1.0 + wheel * 0.002)).clamp(0.02, 8.0);
+        app.zoom = (app.zoom * 1.002_f32.powf(wheel)).clamp(0.02, 8.0);
         app.fit = false;
     }
     let scale = app.zoom / ppp;
@@ -43,7 +43,7 @@ pub fn show(app: &mut UiApp, ui: &mut egui::Ui) {
     }
     scroll.show(ui, |ui| {
         let area = (size + Vec2::splat(margin * 2.0)).max(avail);
-        let (outer, _) = ui.allocate_exact_size(area, Sense::hover());
+        let (outer, outer_resp) = ui.allocate_exact_size(area, Sense::click());
         let img_rect = Rect::from_center_size(outer.center(), size);
         let resp = ui.interact(img_rect, ui.scope_id().with("doc"), Sense::click_and_drag());
         let painter = ui.painter_at(outer);
@@ -66,7 +66,9 @@ pub fn show(app: &mut UiApp, ui: &mut egui::Ui) {
             if selection::text_input(app, &ctx, id) {
                 end_edit(app);
             }
-            ctx.request_repaint();
+        }
+        if outer_resp.clicked() && app.editing.is_some() {
+            end_edit(app);
         }
         click_away(app, &resp, &geo, press, pointer);
         if resp.drag_started() {
@@ -181,7 +183,13 @@ fn dragging(
             ctx.request_repaint();
         }
     } else if app.tool == Tool::Pen {
-        app.pen.push([now.x, now.y]);
+        let too_close = app
+            .pen
+            .last()
+            .is_some_and(|l| (l[0] - now.x).hypot(l[1] - now.y) < 1.0);
+        if !too_close && app.pen.len() < 4096 {
+            app.pen.push([now.x, now.y]);
+        }
         let pts: Vec<Pos2> = app
             .pen
             .iter()
@@ -260,6 +268,9 @@ fn is_text(app: &UiApp, id: u64) -> bool {
 
 /// Start typing into text box `id`.
 pub(crate) fn begin_edit(app: &mut UiApp, id: u64) {
+    if app.editing == Some(id) {
+        return;
+    }
     app.gesture_seq = app.gesture_seq.wrapping_add(1);
     app.selected = Some(id);
     app.editing = Some(id);

@@ -81,8 +81,10 @@ impl UiApp {
                     msg(ui, tf("update.available", &[("v", &version)]));
                 }
                 if notify_only {
-                    if theme::pill(ui, Icon::Info, &t("update.open"), true).clicked() {
-                        let _ = screenit_platform::shell::open_url(&page_url);
+                    if theme::pill(ui, Icon::Info, &t("update.open"), true).clicked()
+                        && !screenit_platform::shell::open_url(&page_url)
+                    {
+                        self.status = "Could not open the release page.".to_string();
                     }
                 } else if theme::pill(ui, Icon::Export, &t("update.download"), true).clicked() {
                     self.run("app.update.download", json!({}));
@@ -108,6 +110,12 @@ impl UiApp {
 
     /// Hand the downloaded installer over and leave, so it can replace the files.
     fn install_update(&mut self) {
+        if self.video_editor.has_unsaved_edits() {
+            self.unsaved_action = Some(crate::UnsavedAction::QuitApp);
+            self.status =
+                "Save or discard your trimmed video edits before restarting to update.".to_string();
+            return;
+        }
         if self.run("app.update.install", json!({})).is_some() {
             self.quit = true;
         }

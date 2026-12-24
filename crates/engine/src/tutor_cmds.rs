@@ -25,6 +25,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 #[derive(Default)]
 struct Inner {
     phase: String,
+    kind: String,
     running: bool,
     script: Option<TutorialScript>,
     performance: Option<Performance>,
@@ -274,6 +275,17 @@ fn app_launch(s: &mut Session, p: &Value) -> CmdResult {
 
 // ------------------------------------------------------------------ jobs
 
+fn job_kind(phase: &str) -> &'static str {
+    match phase {
+        "polishing" => "polish",
+        "downloading" => "model_dl",
+        "transcribing" => "transcribe",
+        "chapters" | "describing" | "polishing text" | "captioning" => "text",
+        "idle" => "",
+        _ => "tutor",
+    }
+}
+
 pub(crate) fn spawn_job(
     s: &Session,
     phase: &'static str,
@@ -284,12 +296,13 @@ pub(crate) fn spawn_job(
         let mut g = sh.lock();
         if g.running {
             return Err(CommandError::Failed(format!(
-                "a tutorial job is already running ({})",
+                "a background job is already running ({})",
                 g.phase
             )));
         }
         g.running = true;
         g.phase = phase.into();
+        g.kind = job_kind(phase).into();
         g.error = None;
         g.result = None;
         g.events.clear();
@@ -954,7 +967,11 @@ fn status(s: &mut Session, p: &Value) -> CmdResult {
         .unwrap_or_default();
     let tail = g.events.len().saturating_sub(50);
     Ok(json!({
-        "phase": g.phase, "running": g.running, "error": g.error, "result": g.result,
+        "phase": g.phase,
+        "kind": g.kind,
+        "running": g.running,
+        "error": g.error,
+        "result": g.result,
         "last_phase": g.last_phase,
         "question": g.question,
         "elapsed_ms": if g.running {
@@ -1823,5 +1840,16 @@ mod tests {
             s.dispatch("tutor.abort", &json!({})).unwrap()["abort"],
             true
         );
+    }
+
+    #[test]
+    fn job_kind_separates_background_features() {
+        assert_eq!(job_kind("idle"), "");
+        assert_eq!(job_kind("planning"), "tutor");
+        assert_eq!(job_kind("exploring"), "tutor");
+        assert_eq!(job_kind("polishing"), "polish");
+        assert_eq!(job_kind("downloading"), "model_dl");
+        assert_eq!(job_kind("transcribing"), "transcribe");
+        assert_eq!(job_kind("captioning"), "text");
     }
 }

@@ -63,13 +63,14 @@ impl AudioMixer {
         let frames = due.min(u64::from(RATE)) as usize;
         let samples = frames * usize::from(CHANNELS);
         let mut acc = vec![0i32; samples];
-        let max = (MAX_QUEUE_MS * SAMPLES_PER_MS) as usize + samples;
+        let ch = usize::from(CHANNELS);
+        let max = ((MAX_QUEUE_MS * SAMPLES_PER_MS) as usize + samples) / ch * ch;
         for q in &mut self.queues {
             if q.len() > max {
-                let extra = q.len() - max;
+                let extra = (q.len() - max) / ch * ch;
                 q.drain(..extra);
             }
-            let n = q.len().min(samples);
+            let n = q.len().min(samples) / ch * ch;
             for (a, v) in acc.iter_mut().zip(q.drain(..n)) {
                 *a += i32::from(v);
             }

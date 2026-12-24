@@ -83,11 +83,23 @@ impl Drop for TempDir {
     }
 }
 
-struct TempFile(PathBuf);
+struct TempFile(Option<PathBuf>);
+
+impl TempFile {
+    fn new(path: PathBuf) -> Self {
+        Self(Some(path))
+    }
+
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
 
 impl Drop for TempFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
 
@@ -114,6 +126,9 @@ fn find_binary(stem: &str) -> Option<FfmpegInfo> {
     }
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
+            if !dir.is_absolute() {
+                continue;
+            }
             let cand = dir.join(&name);
             if cand.is_file() {
                 return Some(FfmpegInfo {
@@ -256,14 +271,22 @@ pub(crate) fn default_trimmed_path(src: &Path) -> PathBuf {
             return cand;
         }
     }
-    first
+    dir.join(format!("{stamp}_{}_{}.mp4", std::process::id(), unique_stamp()))
 }
 
 pub(crate) fn is_same_file(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(ca), Ok(cb)) => ca == cb,
-        _ => a == b,
+    if let (Ok(ca), Ok(cb)) = (a.canonicalize(), b.canonicalize()) {
+        return ca == cb;
     }
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('/', "\\");
+        if cfg!(windows) {
+            s.to_ascii_lowercase()
+        } else {
+            s
+        }
+    };
+    norm(a) == norm(b)
 }
 
 fn fmt_secs(ms: u64) -> String {
@@ -314,27 +337,84 @@ pub(crate) fn build_filter_complex(keep: &[CutRange], has_audio: bool) -> String
     parts.join(";")
 }
 
-/// Probe duration and audio presence via `ffprobe` (fallback when Media Foundation probe fails).
-pub(crate) fn probe_with_ffprobe(ffprobe: &Path, video: &Path) -> Option<ProbeInfo> {
-    let out = command_no_window(ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration:stream=codec_type",
-            "-of",
-            "json",
-        ])
-        .arg(video)
+fn run_output_bounded(
+    mut cmd: Command,
+    timeout: Duration,
+    max_stdout: u64,
+) -> Result<(std::process::ExitStatus, Vec<u8>, String), String> {
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to start process: {e}"))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_h = stdout.map(|s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.take(max_stdout).read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_h = stderr.map(|s| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = s.take(MAX_STDERR_BYTES).read_to_string(&mut text);
+            text
+        })
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = out_h {
+                    let _ = h.join();
+                }
+                if let Some(h) = err_h {
+                    let _ = h.join();
+                }
+                return Err("ffmpeg timed out".to_string());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(30)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = out_h {
+                    let _ = h.join();
+                }
+                if let Some(h) = err_h {
+                    let _ = h.join();
+                }
+                return Err(format!("Failed while waiting for process: {e}"));
+            }
+        }
+    };
+    let out_bytes = out_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    let err_text = err_h.and_then(|h| h.join().ok()).unwrap_or_default();
+    Ok((status, out_bytes, err_text))
+}
+
+/// Probe duration and audio presence via `ffprobe` (fallback when Media Foundation probe fails).
+pub(crate) fn probe_with_ffprobe(ffprobe: &Path, video: &Path) -> Option<ProbeInfo> {
+    let mut cmd = command_no_window(ffprobe);
+    cmd.args([
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration:stream=codec_type",
+        "-of",
+        "json",
+    ])
+    .arg(video);
+    let (status, stdout, _) = run_output_bounded(cmd, Duration::from_secs(15), 64 * 1024).ok()?;
+    if !status.success() {
         return None;
     }
-    let val: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let val: Value = serde_json::from_slice(&stdout).ok()?;
     let dur_s = val
         .get("format")
         .and_then(|f| f.get("duration"))
@@ -378,23 +458,18 @@ pub(crate) fn extract_frame_png(
     if let Some(w) = max_width.filter(|&w| w >= 16) {
         cmd.arg("-vf").arg(format!("scale='min({w},iw)':-2"));
     }
-    let out = cmd
-        .args(["-f", "image2pipe", "-vcodec", "png", "-"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| format!("Failed to start ffmpeg: {e}"))?;
-    if !out.status.success() || out.stdout.is_empty() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let msg = err.trim();
+    cmd.args(["-f", "image2pipe", "-vcodec", "png", "-"]);
+    let (status, stdout, stderr) =
+        run_output_bounded(cmd, Duration::from_secs(30), 64 * 1024 * 1024)?;
+    if !status.success() || stdout.is_empty() {
+        let msg = stderr.trim();
         return Err(if msg.is_empty() {
             "ffmpeg returned no frame".to_string()
         } else {
             msg.to_string()
         });
     }
-    screenit_codecs::decode(&out.stdout).map_err(|e| format!("Failed to decode frame: {e}"))
+    screenit_codecs::decode(&stdout).map_err(|e| format!("Failed to decode frame: {e}"))
 }
 
 /// Extract up to `count` evenly spaced filmstrip thumbnails in ONE single `ffmpeg` pass
@@ -408,25 +483,26 @@ pub(crate) fn extract_filmstrip_batch(
 ) -> Result<Vec<(usize, Raster)>, String> {
     let count = count.clamp(1, 24);
     let dur_s = (duration_ms.max(200) as f64) / 1000.0;
-    let fps = ((count as f64) / dur_s).clamp(0.05, 30.0);
-    let dir_path = std::env::temp_dir().join(format!("screenit-thumbs-{}", unique_stamp()));
+    let fps = ((count as f64) / dur_s).clamp(0.001, 30.0);
+    let dir_path = std::env::temp_dir().join(format!(
+        "screenit-thumbs-{}-{}",
+        std::process::id(),
+        unique_stamp()
+    ));
     std::fs::create_dir_all(&dir_path).map_err(|e| format!("Failed to create temp dir: {e}"))?;
     let _guard = TempDir(dir_path.clone());
-    let pattern = dir_path.join("f_%02d.jpg");
-    let vf = format!("fps={fps:.4},scale='min({thumb_w},iw)':-2");
-    let status = command_no_window(ffmpeg)
+    let video_abs = std::path::absolute(video).unwrap_or_else(|_| video.to_path_buf());
+    let vf = format!("fps={fps:.6},scale='min({thumb_w},iw)':-2");
+    let mut cmd = command_no_window(ffmpeg);
+    cmd.current_dir(&dir_path)
         .args(["-hide_banner", "-loglevel", "error", "-i"])
-        .arg(video)
+        .arg(&video_abs)
         .args(["-vf", &vf, "-q:v", "6", "-frames:v"])
         .arg(count.to_string())
-        .arg(&pattern)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map_err(|e| format!("Failed to start ffmpeg: {e}"))?;
+        .arg("f_%02d.jpg");
+    let (status, _, stderr) = run_output_bounded(cmd, Duration::from_secs(60), 1024)?;
     if !status.success() {
-        return Err("ffmpeg batch filmstrip failed".to_string());
+        return Err(format_stderr(&stderr, status.code()));
     }
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
@@ -486,13 +562,10 @@ pub(crate) fn start_export(req: ExportRequest) -> ExportJob {
             Ok(out) => {
                 let _ = tx.send(ExportUpdate::Done(out));
             }
-            Err(msg) if cancel_bg.load(Ordering::SeqCst) => {
-                let _ = std::fs::remove_file(&req.output);
+            Err(_) if cancel_bg.load(Ordering::SeqCst) => {
                 let _ = tx.send(ExportUpdate::Cancelled);
-                let _ = msg;
             }
             Err(msg) => {
-                let _ = std::fs::remove_file(&req.output);
                 let _ = tx.send(ExportUpdate::Failed(msg));
             }
         }
@@ -515,20 +588,38 @@ fn run_export(
     if keep.is_empty() {
         return Err("Cannot delete the entire video. Leave at least one section.".to_string());
     }
-    if let Some(parent) = req.output.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|e| format!("Cannot create output folder: {e}"))?;
-    }
+    let dest_dir = req
+        .output
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dest_dir).map_err(|e| format!("Cannot create output folder: {e}"))?;
+    let stem = req
+        .output
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "export".to_string());
+    let tmp_out = dest_dir.join(format!(
+        ".{stem}.{}.{}.tmp.mp4",
+        std::process::id(),
+        unique_stamp()
+    ));
+    let mut tmp_guard = TempFile::new(tmp_out.clone());
     let kept_ms: u64 = keep
         .iter()
         .map(|s| s.end_ms.saturating_sub(s.start_ms))
         .sum::<u64>()
         .max(1);
     match req.mode {
-        ExportMode::Accurate => run_accurate(req, &keep, kept_ms, cancel, tx),
-        ExportMode::FastCopy => run_fast_copy(req, &keep, cancel, tx),
+        ExportMode::Accurate => run_accurate(req, &keep, kept_ms, &tmp_out, cancel, tx),
+        ExportMode::FastCopy => run_fast_copy(req, &keep, &tmp_out, cancel, tx),
     }?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err("cancelled".to_string());
+    }
+    std::fs::rename(&tmp_out, &req.output)
+        .map_err(|e| format!("Failed to finalize output file: {e}"))?;
+    tmp_guard.disarm();
     Ok(req.output.to_string_lossy().into_owned())
 }
 
@@ -536,6 +627,7 @@ fn run_accurate(
     req: &ExportRequest,
     keep: &[CutRange],
     kept_ms: u64,
+    tmp_out: &Path,
     cancel: &AtomicBool,
     tx: &Sender<ExportUpdate>,
 ) -> Result<(), String> {
@@ -562,8 +654,8 @@ fn run_accurate(
         ));
         std::fs::write(&path, &filter)
             .map_err(|e| format!("Failed to write filter script: {e}"))?;
-        cmd.arg("-filter_complex_script").arg(&path);
-        script_guard = Some(TempFile(path));
+        cmd.arg("-/filter_complex").arg(&path);
+        script_guard = Some(TempFile::new(path));
     } else {
         cmd.arg("-filter_complex").arg(&filter);
     }
@@ -578,7 +670,7 @@ fn run_accurate(
     if req.has_audio {
         cmd.args(["-c:a", "aac", "-b:a", "128k"]);
     }
-    cmd.args(["-movflags", "+faststart"]).arg(&req.output);
+    cmd.args(["-movflags", "+faststart"]).arg(tmp_out);
     let res = run_with_progress(cmd, kept_ms, cancel, tx);
     drop(script_guard);
     res
@@ -587,6 +679,7 @@ fn run_accurate(
 fn run_fast_copy(
     req: &ExportRequest,
     keep: &[CutRange],
+    tmp_out: &Path,
     cancel: &AtomicBool,
     tx: &Sender<ExportUpdate>,
 ) -> Result<(), String> {
@@ -606,26 +699,17 @@ fn run_fast_copy(
         }
         let seg_name = format!("seg_{i:04}.mp4");
         let seg_path = tmp.0.join(&seg_name);
-        let out = command_no_window(&req.ffmpeg)
-            .args(["-y", "-hide_banner", "-loglevel", "error", "-ss"])
+        let mut cmd = command_no_window(&req.ffmpeg);
+        cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-ss"])
             .arg(fmt_secs(seg.start_ms))
             .args(["-to"])
             .arg(fmt_secs(seg.end_ms))
             .arg("-i")
             .arg(&req.input)
             .args(["-c", "copy", "-avoid_negative_ts", "make_zero"])
-            .arg(&seg_path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|e| format!("Failed to start ffmpeg: {e}"))?;
-        if !out.status.success() {
-            return Err(format_stderr(
-                &String::from_utf8_lossy(&out.stderr),
-                out.status.code(),
-            ));
-        }
+            .arg(&seg_path);
+        let (stx, _srx) = mpsc::channel();
+        run_with_progress(cmd, seg.end_ms.saturating_sub(seg.start_ms).max(1), cancel, &stx)?;
         list_text.push_str(&format!("file '{seg_name}'\n"));
         let _ = tx.send(ExportUpdate::Progress((i + 1) as f32 / total_steps));
     }
@@ -636,7 +720,7 @@ fn run_fast_copy(
     let list_path = tmp.0.join("concat.txt");
     std::fs::write(&list_path, list_text)
         .map_err(|e| format!("Failed to write concat list: {e}"))?;
-    let out_abs = std::path::absolute(&req.output).unwrap_or_else(|_| req.output.clone());
+    let out_abs = std::path::absolute(tmp_out).unwrap_or_else(|_| tmp_out.to_path_buf());
     let mut concat = command_no_window(&req.ffmpeg);
     concat
         .current_dir(&tmp.0)
@@ -657,8 +741,11 @@ fn run_fast_copy(
             "+faststart",
         ])
         .arg(&out_abs);
-    let res = run_with_progress(concat, 1, cancel, tx);
-    let _ = tx.send(ExportUpdate::Progress(1.0));
+    let (stx, _srx) = mpsc::channel();
+    let res = run_with_progress(concat, 1, cancel, &stx);
+    if res.is_ok() {
+        let _ = tx.send(ExportUpdate::Progress(1.0));
+    }
     res
 }
 
@@ -727,6 +814,13 @@ fn run_with_progress(
             Ok(None) => std::thread::sleep(Duration::from_millis(80)),
             Err(e) => {
                 let _ = child.kill();
+                let _ = child.wait();
+                if let Some(h) = out_h {
+                    let _ = h.join();
+                }
+                if let Some(h) = err_h {
+                    let _ = h.join();
+                }
                 return Err(format!("Failed while waiting for ffmpeg: {e}"));
             }
         }
@@ -887,5 +981,14 @@ mod tests {
         let wthumb = make_thumbnail(wide, 360, 360);
         assert_eq!(wthumb.width(), 360);
         assert!(wthumb.height() <= 360);
+    }
+
+    #[test]
+    fn same_file_and_default_trimmed_path_stay_safe() {
+        let a = Path::new("C:/Users/Test/clip.MP4");
+        let b = Path::new("C:\\Users\\Test\\clip.mp4");
+        assert_eq!(is_same_file(a, b), cfg!(windows));
+        let p = default_trimmed_path(Path::new("C:/Users/Test/nonexistent.mp4"));
+        assert_eq!(p.extension().and_then(|e| e.to_str()), Some("mp4"));
     }
 }

@@ -20,7 +20,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     GetDIBits, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW, ReleaseDC, SRCCOPY, ScreenToClient,
     SelectObject,
 };
-use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForSystem, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GetClassNameW, SetCursorPos,
     WindowFromPoint,
@@ -59,16 +59,26 @@ fn rect_of(r: RECT) -> Rect {
 unsafe extern "system" fn monitor_cb(m: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> WinBool {
     // SAFETY: `data` is the `&mut Vec<MonitorInfo>` passed by `monitors()` below.
     let out = unsafe { &mut *(data as *mut Vec<MonitorInfo>) };
+    // SAFETY: MONITORINFOEXW is plain data; zeroed is valid before `cbSize` is set.
     let mut mi: MONITORINFOEXW = unsafe { std::mem::zeroed() };
     mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
     // SAFETY: `mi` is a properly sized, zero-initialised MONITORINFOEXW.
     if unsafe { GetMonitorInfoW(m, &mut mi as *mut MONITORINFOEXW as *mut _) } != 0 {
+        let (mut dx, mut dy) = (0u32, 0u32);
+        // SAFETY: `m` is a valid monitor handle from EnumDisplayMonitors; outputs are writable.
+        let dpi = if unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) } == 0
+            && dx > 0
+        {
+            dx
+        } else {
+            // SAFETY: no arguments.
+            unsafe { GetDpiForSystem() }
+        };
         out.push(MonitorInfo {
             id: out.len() as u32,
             name: from_wide(&mi.szDevice),
             rect: rect_of(mi.monitorInfo.rcMonitor),
-            // SAFETY: no arguments.
-            dpi: unsafe { GetDpiForSystem() },
+            dpi,
             primary: mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
         });
     }
@@ -81,8 +91,12 @@ unsafe extern "system" fn menu_cb(h: HWND, data: LPARAM) -> WinBool {
     let mut name = [0u16; 32];
     // SAFETY: valid buffer and handle.
     let n = unsafe { GetClassNameW(h, name.as_mut_ptr(), name.len() as i32) };
-    if n > 0 && from_wide(&name[..n as usize]) == "#32768" && unsafe { IsWindowVisible(h) } != 0 {
+    // SAFETY: `h` is a window handle yielded by EnumWindows.
+    let visible = unsafe { IsWindowVisible(h) } != 0;
+    if n > 0 && from_wide(&name[..n as usize]) == "#32768" && visible {
+        // SAFETY: RECT is plain data; zeroed is valid.
         let mut r: RECT = unsafe { std::mem::zeroed() };
+        // SAFETY: `h` is valid and `r` is writable.
         if unsafe { GetWindowRect(h, &mut r) } != 0 {
             out.push(WindowInfo {
                 id: id_from_hwnd(h),
@@ -107,6 +121,7 @@ unsafe extern "system" fn window_cb(h: HWND, data: LPARAM) -> WinBool {
 
 /// Frame bounds without the invisible resize border Windows 10/11 adds.
 fn visible_bounds(h: HWND) -> Option<Rect> {
+    // SAFETY: RECT is plain data; zeroed is valid.
     let mut r: RECT = unsafe { std::mem::zeroed() };
     // SAFETY: out-pointer is a valid RECT and the size matches.
     let hr = unsafe {
@@ -168,31 +183,54 @@ fn window_info(h: HWND) -> Option<WindowInfo> {
 
 /// Copy `rect` of the screen DC (or an arbitrary source via `fill`) into a Raster.
 fn grab_dc(w: u32, h: u32, fill: impl FnOnce(HDC) -> bool) -> Result<Raster, CaptureError> {
-    if w == 0 || h == 0 {
+    if w == 0
+        || h == 0
+        || w > screenit_raster::MAX_EDGE
+        || h > screenit_raster::MAX_EDGE
+        || u64::from(w) * u64::from(h) > screenit_raster::MAX_PIXELS
+        || w > i32::MAX as u32
+        || h > i32::MAX as u32
+    {
         return Err(CaptureError::Empty);
     }
-    // SAFETY: standard GDI sequence; every created object is released on every path below.
+    let Some(byte_len) = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|n| n.checked_mul(4))
+    else {
+        return Err(CaptureError::Empty);
+    };
+    // SAFETY: standard GDI sequence; every non-null handle is released on every path below.
     unsafe {
         let screen = GetDC(std::ptr::null_mut());
         if screen.is_null() {
             return Err(platform("GetDC failed"));
         }
         let mem = CreateCompatibleDC(screen);
+        if mem.is_null() {
+            ReleaseDC(std::ptr::null_mut(), screen);
+            return Err(platform("CreateCompatibleDC failed"));
+        }
         let bmp = CreateCompatibleBitmap(screen, w as i32, h as i32);
+        if bmp.is_null() {
+            DeleteDC(mem);
+            ReleaseDC(std::ptr::null_mut(), screen);
+            return Err(platform("CreateCompatibleBitmap failed"));
+        }
         let old = SelectObject(mem, bmp);
-        let ok = !mem.is_null() && !bmp.is_null() && fill(mem);
-        let mut bi: BITMAPINFO = std::mem::zeroed();
-        bi.bmiHeader = BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w as i32,
-            biHeight: -(h as i32), // top-down
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB,
-            ..std::mem::zeroed()
-        };
-        let mut buf = vec![0u8; w as usize * h as usize * 4];
-        let lines = if ok {
+        let ok = fill(mem);
+        let mut buf = Vec::new();
+        let lines = if ok && buf.try_reserve_exact(byte_len).is_ok() {
+            buf.resize(byte_len, 0u8);
+            let mut bi: BITMAPINFO = std::mem::zeroed();
+            bi.bmiHeader = BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32), // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                ..std::mem::zeroed()
+            };
             GetDIBits(
                 mem,
                 bmp,
@@ -250,6 +288,9 @@ impl ScreenSource for Win32Screen {
             // SAFETY: `mem` is a valid memory DC; the screen DC is acquired and released here.
             unsafe {
                 let screen = GetDC(std::ptr::null_mut());
+                if screen.is_null() {
+                    return false;
+                }
                 let ok = BitBlt(
                     mem,
                     0,
@@ -283,6 +324,7 @@ impl ScreenSource for Win32Screen {
         let h = hwnd_from_id(id);
         let info = window_info(h).ok_or(CaptureError::NoWindow(id))?;
         // Full window rect (with invisible borders) for PrintWindow, then crop to visible bounds.
+        // SAFETY: RECT is plain old data and is immediately populated by GetWindowRect.
         let mut full: RECT = unsafe { std::mem::zeroed() };
         // SAFETY: valid RECT out-pointer.
         if unsafe { GetWindowRect(h, &mut full) } == 0 {
@@ -322,7 +364,9 @@ impl ScreenSource for Win32Screen {
         };
         // SAFETY: move the cursor over the target, then inject one wheel event; INPUT is POD.
         unsafe {
-            SetCursorPos(at.x, at.y);
+            if SetCursorPos(at.x, at.y) == 0 {
+                return Err(platform("SetCursorPos failed"));
+            }
             let input = INPUT {
                 r#type: INPUT_MOUSE,
                 Anonymous: INPUT_0 {

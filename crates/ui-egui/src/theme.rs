@@ -141,11 +141,19 @@ pub fn card_frame(margin: i8) -> egui::Frame {
 
 /// Square icon button used in tool palettes and toolbars.
 pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str, selected: bool, size: f32) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let enabled = ui.is_enabled();
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), sense);
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let hovered = resp.hovered();
-        let (fill, stroke, fg) = if selected {
+        let hovered = enabled && resp.hovered();
+        let (fill, stroke, fg) = if !enabled {
+            (Color32::TRANSPARENT, None, DISABLED_TEXT)
+        } else if selected {
             (SELECTED_BG, Some(Stroke::new(1.0, SELECTED_BORDER)), TEXT)
         } else if hovered {
             (SURFACE3, Some(Stroke::new(1.0, BORDER)), TEXT)
@@ -215,6 +223,7 @@ fn pill_colors(kind: PillKind, enabled: bool, hovered: bool) -> (Color32, Color3
 }
 
 fn styled_pill(ui: &mut Ui, icon: Icon, label: &str, kind: PillKind, enabled: bool) -> Response {
+    let enabled = enabled && ui.is_enabled();
     let font = FontId::proportional(13.0);
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, TEXT);
     let h = 30.0;
@@ -263,15 +272,21 @@ fn styled_pill(ui: &mut Ui, icon: Icon, label: &str, kind: PillKind, enabled: bo
 
 /// Classic Snagit-style stacked Icon-above-Label button for the editor top ribbon.
 pub fn ribbon_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str, selected: bool) -> Response {
+    let enabled = ui.is_enabled();
     let font = FontId::proportional(11.0);
     let g = ui.painter().layout_no_wrap(label.to_owned(), font, TEXT);
     let w = (g.size().x + 16.0).max(52.0);
     let h = 48.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), sense);
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        let hovered = resp.hovered();
-        if selected {
+        let hovered = enabled && resp.hovered();
+        if selected && enabled {
             p.rect_filled(rect, 5.0, SELECTED_BG);
             p.rect_filled(
                 Rect::from_min_max(
@@ -284,12 +299,18 @@ pub fn ribbon_button(ui: &mut Ui, icon: Icon, label: &str, tip: &str, selected: 
         } else if hovered {
             p.rect_filled(rect, 5.0, SURFACE3);
         }
-        let fg = if selected || hovered { TEXT } else { MUTED };
+        let fg = if !enabled {
+            DISABLED_TEXT
+        } else if selected || hovered {
+            TEXT
+        } else {
+            MUTED
+        };
         let ir = Rect::from_center_size(
             Pos2::new(rect.center().x, rect.min.y + 17.0),
             Vec2::splat(19.0),
         );
-        icons::paint(p, icon, ir, if selected { ACCENT } else { fg });
+        icons::paint(p, icon, ir, if selected && enabled { ACCENT } else { fg });
         p.galley(
             Pos2::new(rect.center().x - g.size().x * 0.5, rect.min.y + 30.0),
             g,
@@ -315,6 +336,15 @@ fn fitted_line(
     while galley.size().x > max_w && size > 8.0 {
         size = (size - 0.5).max(8.0);
         galley = p.layout_no_wrap(text.to_owned(), FontId::proportional(size), color);
+    }
+    if galley.size().x > max_w {
+        let mut chars: Vec<char> = text.chars().collect();
+        while !chars.is_empty() && galley.size().x > max_w {
+            chars.pop();
+            let mut s: String = chars.iter().collect();
+            s.push('…');
+            galley = p.layout_no_wrap(s, FontId::proportional(size), color);
+        }
     }
     p.galley(
         Pos2::new(

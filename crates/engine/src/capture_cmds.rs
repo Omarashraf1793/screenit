@@ -80,41 +80,64 @@ pub(crate) fn finish(s: &mut Session, out: CaptureOutput, o: &Opts) -> CmdResult
     metadata.captured_at = chrono::DateTime::from_timestamp(secs, 0)
         .map(|d| d.to_rfc3339())
         .unwrap_or_default();
-    s.capture_counter += 1;
+    s.capture_counter = s.capture_counter.saturating_add(1);
     let (w, h) = (image.width(), image.height());
-    if o.clipboard {
-        if let Some(cb) = &s.services.clipboard {
-            cb.set_image(&image).map_err(CommandError::Failed)?;
-        }
-    }
     let mut doc = CaptureDoc::new(image);
     doc.name = format!("Capture {}", s.capture_counter);
-    let (title, app) = (metadata.title.clone(), metadata.app.clone());
+    let (title, app, url, name) = (
+        metadata.title.clone(),
+        metadata.app.clone(),
+        metadata.url.clone(),
+        doc.name.clone(),
+    );
     doc.metadata = metadata;
     if let Some(r) = region {
         s.last_region = Some(r);
     }
+    s.new_document(doc);
+    if o.clipboard {
+        if let Some(cb) = s.services.clipboard.clone() {
+            let img = s.doc_ref()?.base();
+            cb.set_image(img).map_err(CommandError::Failed)?;
+        }
+    }
     let mut saved = Value::Null;
     if let Some(dir) = s.prefs.auto_save_dir.clone() {
         std::fs::create_dir_all(&dir).map_err(CommandError::failed)?;
-        let path = dir.join(format!(
+        let mut path = dir.join(format!(
             "capture-{secs}-{}.{}",
             s.capture_counter,
             screenit_format::EXT
         ));
-        screenit_format::save(&doc, &path).map_err(CommandError::failed)?;
+        if path.exists() {
+            let mut found = false;
+            for n in 1u32..10_000 {
+                let cand = dir.join(format!(
+                    "capture-{secs}-{}-{n}.{}",
+                    s.capture_counter,
+                    screenit_format::EXT
+                ));
+                if !cand.exists() {
+                    path = cand;
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                return Err(CommandError::Failed(
+                    "could not pick a unique capture filename".into(),
+                ));
+            }
+        }
+        screenit_format::save(s.doc_ref()?, &path).map_err(CommandError::failed)?;
         s.library
             .add(screenit_library::Entry {
                 id: 0,
                 kind: screenit_library::Kind::Image,
                 path: path.clone(),
-                title: if title.is_empty() {
-                    doc.name.clone()
-                } else {
-                    title
-                },
+                title: if title.is_empty() { name } else { title },
                 app,
-                url: doc.metadata.url.clone(),
+                url,
                 created: secs,
                 width: w,
                 height: h,
@@ -124,7 +147,6 @@ pub(crate) fn finish(s: &mut Session, out: CaptureOutput, o: &Opts) -> CmdResult
             .map_err(CommandError::failed)?;
         saved = json!(path.to_string_lossy());
     }
-    s.new_document(doc);
     let mut result = json!({"width": w, "height": h, "region": region, "saved": saved});
     if s.settings.privacy.auto_hide_secrets {
         result["secrets_hidden"] = json!(hidden);
@@ -261,7 +283,19 @@ fn scroll_add(s: &mut Session, p: &Value) -> CmdResult {
     if frames.len() >= 2000 {
         return Err(CommandError::Failed("too many frames".into()));
     }
-    frames.push(src.grab(*r).map_err(CommandError::failed)?);
+    const MAX_SCROLL_BYTES: u64 = 512 * 1024 * 1024;
+    let used: u64 = frames
+        .iter()
+        .map(|f| u64::from(f.width()) * u64::from(f.height()) * 4)
+        .sum();
+    let frame = src.grab(*r).map_err(CommandError::failed)?;
+    let add = u64::from(frame.width()) * u64::from(frame.height()) * 4;
+    if used.saturating_add(add) > MAX_SCROLL_BYTES {
+        return Err(CommandError::Failed(
+            "scrolling capture memory limit reached".into(),
+        ));
+    }
+    frames.push(frame);
     Ok(json!({"frames": frames.len()}))
 }
 
@@ -287,7 +321,7 @@ fn scroll_finish(s: &mut Session, p: &Value) -> CmdResult {
     let o = Opts {
         delay_ms: 0,
         cursor: false,
-        clipboard: a.bool("clipboard", false)?,
+        clipboard: a.bool("clipboard", s.prefs.copy_to_clipboard)?,
         effects: Effects::default(),
     };
     finish(
@@ -321,7 +355,7 @@ fn preset_save(s: &mut Session, p: &Value) -> CmdResult {
     let _ = a;
     let preset: Preset =
         serde_json::from_value(v.clone()).map_err(|e| CommandError::Params(e.to_string()))?;
-    if preset.name.trim().is_empty() || preset.name.len() > 100 {
+    if preset.name.trim().is_empty() || preset.name.chars().count() > 100 {
         return Err(CommandError::Params(
             "preset name must be 1..=100 characters".into(),
         ));
@@ -329,22 +363,29 @@ fn preset_save(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(h) = &preset.hotkey {
         cap::parse_hotkey(h).map_err(|e| CommandError::Params(e.to_string()))?;
     }
+    let prev = s.presets.clone();
     s.presets
         .retain(|x| !x.name.eq_ignore_ascii_case(&preset.name));
     s.presets.push(preset);
-    s.persist_settings()?;
+    if let Err(e) = s.persist_settings() {
+        s.presets = prev;
+        return Err(e);
+    }
     Ok(json!({"count": s.presets.len(), "conflicts": cap::hotkey_conflicts(&s.presets)}))
 }
 
 fn preset_delete(s: &mut Session, p: &Value) -> CmdResult {
     let a = Args::new(p, &["name"])?;
     let name = a.str("name")?;
-    let before = s.presets.len();
+    let prev = s.presets.clone();
     s.presets.retain(|x| !x.name.eq_ignore_ascii_case(name));
-    if s.presets.len() == before {
+    if s.presets.len() == prev.len() {
         return Err(CommandError::Failed(format!("no preset named `{name}`")));
     }
-    s.persist_settings()?;
+    if let Err(e) = s.persist_settings() {
+        s.presets = prev;
+        return Err(e);
+    }
     Ok(json!({"count": s.presets.len()}))
 }
 
@@ -362,7 +403,8 @@ fn preset_run(s: &mut Session, p: &Value) -> CmdResult {
             "video presets are started with record.start".into(),
         ));
     }
-    let sel = if a.has("w") {
+    let has_rect = a.has("x") || a.has("y") || a.has("w") || a.has("h");
+    let sel = if has_rect {
         Selection::Region {
             rect: rect_keys(&a)?,
         }
@@ -395,8 +437,13 @@ fn hotkey_check(s: &mut Session, p: &Value) -> CmdResult {
 // ---- import ----
 
 fn import_file(s: &mut Session, p: &Value) -> CmdResult {
+    const MAX_IMPORT_BYTES: u64 = 128 * 1024 * 1024;
     let a = Args::new(p, &["path"])?;
     let path = std::path::Path::new(a.str("path")?);
+    let len = std::fs::metadata(path).map_err(CommandError::failed)?.len();
+    if len > MAX_IMPORT_BYTES {
+        return Err(CommandError::Failed("image file is too large".into()));
+    }
     let bytes = std::fs::read(path).map_err(CommandError::failed)?;
     let img = screenit_codecs::decode(&bytes).map_err(CommandError::failed)?;
     let (w, h) = (img.width(), img.height());

@@ -44,10 +44,13 @@ fn start(s: &mut Session, p: &Value) -> CmdResult {
         .recorder
         .as_ref()
         .ok_or_else(|| CommandError::Disabled("no recorder available".into()))?;
-    let codec = match a.opt_str("codec")? {
-        None | Some("h264") => Codec::H264,
-        Some("h265") => Codec::H265,
-        Some(o) => {
+    let codec_str = a
+        .opt_str("codec")?
+        .unwrap_or(s.settings.recording.codec.as_str());
+    let codec = match codec_str {
+        "h264" => Codec::H264,
+        "h265" => Codec::H265,
+        o => {
             return Err(CommandError::Params(format!(
                 "unknown codec `{o}` (h264|h265)"
             )));
@@ -64,7 +67,7 @@ fn start(s: &mut Session, p: &Value) -> CmdResult {
     let cfg = RecordConfig {
         region: Rect::new(a.i32("x")?, a.i32("y")?, a.u32("w")?, a.u32("h")?),
         window: None,
-        fps: a.opt_u32("fps")?.unwrap_or(30),
+        fps: a.opt_u32("fps")?.unwrap_or(s.settings.recording.fps),
         codec,
         size,
         mic: a.opt_str("mic")?.map(str::to_string),
@@ -101,7 +104,14 @@ fn start(s: &mut Session, p: &Value) -> CmdResult {
             .map_err(CommandError::failed)?;
         pip = Some(layout);
     }
-    recorder.start(&cfg).map_err(CommandError::failed)?;
+    if let Err(e) = recorder.start(&cfg) {
+        if pip.is_some()
+            && let Some(cam) = &s.services.camera
+        {
+            cam.stop();
+        }
+        return Err(CommandError::failed(e));
+    }
     s.recording = Some(ActiveRecording {
         recorder,
         session,
@@ -136,6 +146,9 @@ fn parse_pip(a: &Args, mut l: PipLayout) -> Result<PipLayout, CommandError> {
         l.size_percent = v;
     }
     if let Some(v) = a.opt_u32("pip_margin")? {
+        if v > 500 {
+            return Err(CommandError::Params("pip_margin must be 0..=500".into()));
+        }
         l.margin = v;
     }
     Ok(l)
@@ -180,9 +193,9 @@ fn move_region(s: &mut Session, p: &Value) -> CmdResult {
         ));
     }
     let r = active(s)?;
+    r.recorder.move_region(x, y).map_err(CommandError::failed)?;
     r.config.region.x = x;
     r.config.region.y = y;
-    r.recorder.move_region(x, y).map_err(CommandError::failed)?;
     Ok(json!({"x": x, "y": y}))
 }
 
@@ -190,8 +203,11 @@ fn pause(s: &mut Session, p: &Value) -> CmdResult {
     Args::new(p, &[])?;
     let now = s.services.clock.now_ms();
     let r = active(s)?;
-    r.session.pause(now).map_err(CommandError::failed)?;
+    if r.session.state() != RecState::Recording {
+        return Err(CommandError::Failed("not recording".into()));
+    }
     r.recorder.pause().map_err(CommandError::failed)?;
+    r.session.pause(now).map_err(CommandError::failed)?;
     Ok(Value::Null)
 }
 
@@ -199,8 +215,11 @@ fn resume(s: &mut Session, p: &Value) -> CmdResult {
     Args::new(p, &[])?;
     let now = s.services.clock.now_ms();
     let r = active(s)?;
-    r.session.resume(now).map_err(CommandError::failed)?;
+    if r.session.state() != RecState::Paused {
+        return Err(CommandError::Failed("not paused".into()));
+    }
     r.recorder.resume().map_err(CommandError::failed)?;
+    r.session.resume(now).map_err(CommandError::failed)?;
     Ok(Value::Null)
 }
 
@@ -211,14 +230,15 @@ fn stop(s: &mut Session, p: &Value) -> CmdResult {
         .recording
         .take()
         .ok_or_else(|| CommandError::Failed("no recording in progress".into()))?;
-    r.session.stop(now).map_err(CommandError::failed)?;
+    let stopped = r.session.stop(now);
     let res = r.recorder.stop();
-    if r.pip.is_some() {
-        if let Some(cam) = &s.services.camera {
-            cam.stop();
-        }
+    if r.pip.is_some()
+        && let Some(cam) = &s.services.camera
+    {
+        cam.stop();
     }
     let res = res.map_err(CommandError::failed)?;
+    stopped.map_err(CommandError::failed)?;
     let secs = s.services.clock.unix_secs();
     let title = res
         .path
@@ -293,10 +313,7 @@ fn audio_play(s: &mut Session, p: &Value) -> CmdResult {
         .clone()
         .ok_or_else(|| CommandError::Disabled("no audio player available".into()))?;
     player
-        .play(
-            std::path::Path::new(a.str("path")?),
-            u64::from(a.u32("ms")?),
-        )
+        .play(std::path::Path::new(a.str("path")?), a.u64("ms")?)
         .map_err(CommandError::failed)?;
     Ok(json!({}))
 }
@@ -325,10 +342,7 @@ fn frame(s: &mut Session, p: &Value) -> CmdResult {
         .clone()
         .ok_or_else(|| CommandError::Disabled("no video reader available".into()))?;
     let img = v
-        .frame_at(
-            std::path::Path::new(a.str("path")?),
-            u64::from(a.u32("ms")?),
-        )
+        .frame_at(std::path::Path::new(a.str("path")?), a.u64("ms")?)
         .map_err(CommandError::failed)?;
     let (w, h) = (img.width(), img.height());
     let mut d = screenit_doc::CaptureDoc::new(img);

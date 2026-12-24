@@ -184,6 +184,8 @@ impl UiApp {
 
     pub(crate) fn polish_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         if !self.video_editor.is_open() {
+            self.polish.running = false;
+            self.polish.pending = None;
             return;
         }
         let path = self.video_editor.path.clone();
@@ -412,17 +414,26 @@ impl UiApp {
         let Ok(st) = self.session.dispatch("tutor.status", &json!({})) else {
             return;
         };
+        let kind = st["kind"].as_str().unwrap_or("");
+        let is_ours = matches!(kind, "polish" | "transcribe" | "text");
         if st["running"].as_bool().unwrap_or(false) {
+            if !is_ours {
+                return;
+            }
             let (d, t) = (
                 st["progress_done"].as_u64().unwrap_or(0),
                 st["progress_total"].as_u64().unwrap_or(0),
             );
             if t > 0 {
-                self.status = format!("Polishing video... {}%", d * 100 / t);
+                self.status = format!("Polishing video... {}%", d.saturating_mul(100) / t);
             }
             return;
         }
         self.polish.running = false;
+        if !is_ours {
+            self.polish.pending = None;
+            return;
+        }
         if let Some(params) = self.polish.pending.take() {
             if st["error"].is_null() {
                 self.start_render(params);

@@ -53,6 +53,9 @@ impl Ocr for WinOcr {
     }
 
     fn recognize_lang(&self, image: &Raster, lang: &str) -> Result<Vec<OcrLine>, CaptureError> {
+        if image.width() == 0 || image.height() == 0 {
+            return Ok(Vec::new());
+        }
         // The engine has a maximum image dimension; refuse rather than silently clip.
         let max = OcrEngine::MaxImageDimension().map_err(plat)?;
         if image.width() > max || image.height() > max {
@@ -93,7 +96,7 @@ impl Ocr for WinOcr {
             if rtl {
                 text = screenit_capture::rtl_logical_order(&text);
             }
-            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, 0f64, 0f64);
+            let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
             for w in line.Words().map_err(plat)? {
                 let r = w.BoundingRect().map_err(plat)?;
                 x0 = x0.min(f64::from(r.X));
@@ -101,8 +104,13 @@ impl Ocr for WinOcr {
                 x1 = x1.max(f64::from(r.X + r.Width));
                 y1 = y1.max(f64::from(r.Y + r.Height));
             }
-            let rect = if x0 <= x1 {
-                Rect::new(x0 as i32, y0 as i32, (x1 - x0) as u32, (y1 - y0) as u32)
+            let rect = if x0 <= x1 && x0.is_finite() && x1.is_finite() {
+                Rect::new(
+                    x0 as i32,
+                    y0 as i32,
+                    (x1 - x0).max(0.0) as u32,
+                    (y1 - y0).max(0.0) as u32,
+                )
             } else {
                 Rect::default()
             };

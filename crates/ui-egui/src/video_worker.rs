@@ -99,6 +99,7 @@ pub(crate) enum WorkerMsg {
 pub(crate) struct VideoWorker {
     shared: Arc<(Mutex<SharedState>, Condvar)>,
     rx: Receiver<WorkerMsg>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl VideoWorker {
@@ -118,10 +119,11 @@ impl VideoWorker {
             Condvar::new(),
         ));
         let bg = Arc::clone(&shared);
-        let _ = std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("screenit-video-worker".to_string())
-            .spawn(move || worker_loop(bg, tx));
-        Self { shared, rx }
+            .spawn(move || worker_loop(bg, tx))
+            .ok();
+        Self { shared, rx, thread }
     }
 
     pub(crate) fn set_tools(
@@ -140,6 +142,7 @@ impl VideoWorker {
     pub(crate) fn request_probe(&self, job_id: u64, path: PathBuf, ctx: &egui::Context) {
         if let Ok(mut st) = self.shared.0.lock() {
             st.ctx = Some(ctx.clone());
+            st.seek = None;
             st.probe = Some(ProbeReq { job_id, path });
             st.filmstrip_batch = None;
             st.thumbs.clear();
@@ -203,14 +206,16 @@ impl VideoWorker {
         }
     }
 
-    pub(crate) fn request_lib_thumb(&self, req: LibThumbReq, ctx: &egui::Context) {
+    pub(crate) fn request_lib_thumb(&self, req: LibThumbReq, ctx: &egui::Context) -> bool {
         if let Ok(mut st) = self.shared.0.lock() {
             st.ctx = Some(ctx.clone());
             if st.lib_thumbs.len() < 48 && !st.lib_thumbs.iter().any(|r| r.id == req.id) {
                 st.lib_thumbs.push_back(req);
                 self.shared.1.notify_one();
+                return true;
             }
         }
+        false
     }
 
     pub(crate) fn poll(&self) -> Vec<WorkerMsg> {
@@ -230,6 +235,9 @@ impl Drop for VideoWorker {
             st.thumbs.clear();
             st.lib_thumbs.clear();
             self.shared.1.notify_all();
+        }
+        if let Some(h) = self.thread.take() {
+            let _ = h.join();
         }
     }
 }
@@ -425,6 +433,10 @@ fn decode_lib_thumb(req: &LibThumbReq, tools: &Tools) -> Option<egui::ColorImage
             LIB_THUMB_MAX_H,
         )
     } else {
+        const MAX_THUMB_BYTES: u64 = 128 * 1024 * 1024;
+        if std::fs::metadata(&req.path).ok()?.len() > MAX_THUMB_BYTES {
+            return None;
+        }
         let bytes = std::fs::read(&req.path).ok()?;
         make_thumbnail(
             screenit_codecs::decode(&bytes).ok()?,

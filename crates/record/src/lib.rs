@@ -499,10 +499,15 @@ fn in_shape(shape: PipShape, x: u32, y: u32, w: u32, h: u32) -> bool {
             dx * dx + dy * dy <= cx.min(cy) * cx.min(cy)
         }
         PipShape::RoundedRectangle => {
+            if w < 4 || h < 4 {
+                return true;
+            }
             let r = (w.min(h) / 8).max(1) as f32;
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let nx = fx.clamp(r, w as f32 - r);
-            let ny = fy.clamp(r, h as f32 - r);
+            let hi_x = (w as f32 - r).max(r);
+            let hi_y = (h as f32 - r).max(r);
+            let nx = fx.clamp(r, hi_x);
+            let ny = fy.clamp(r, hi_y);
             (fx - nx).powi(2) + (fy - ny).powi(2) <= r * r
         }
     }
@@ -724,7 +729,9 @@ impl EditList {
     }
 
     pub fn total_ms(&self) -> u64 {
-        self.segments.iter().map(Segment::len).sum()
+        self.segments
+            .iter()
+            .fold(0u64, |acc, s| acc.saturating_add(s.len()))
     }
 
     /// Keep only output range [start, end).
@@ -760,7 +767,7 @@ impl EditList {
         let mut out = Vec::new();
         let mut pos = 0u64;
         for s in &self.segments {
-            let (a, b) = (pos, pos + s.len());
+            let (a, b) = (pos, pos.saturating_add(s.len()));
             pos = b;
             if b <= from || a >= to {
                 out.push(s.clone());
@@ -770,13 +777,13 @@ impl EditList {
                 out.push(Segment {
                     clip: s.clip,
                     start_ms: s.start_ms,
-                    end_ms: s.start_ms + (from - a),
+                    end_ms: s.start_ms.saturating_add(from.saturating_sub(a)),
                 });
             }
             if b > to {
                 out.push(Segment {
                     clip: s.clip,
-                    start_ms: s.start_ms + (to - a),
+                    start_ms: s.start_ms.saturating_add(to.saturating_sub(a)),
                     end_ms: s.end_ms,
                 });
             }
@@ -793,10 +800,11 @@ impl EditList {
     pub fn map_time(&self, out_ms: u64) -> Option<(usize, u64)> {
         let mut pos = 0u64;
         for s in &self.segments {
-            if out_ms < pos + s.len() {
-                return Some((s.clip, s.start_ms + (out_ms - pos)));
+            let next = pos.saturating_add(s.len());
+            if out_ms < next {
+                return Some((s.clip, s.start_ms.saturating_add(out_ms.saturating_sub(pos))));
             }
-            pos += s.len();
+            pos = next;
         }
         None
     }
@@ -805,7 +813,7 @@ impl EditList {
 /// Frame timestamps (ms) for GIF export at `fps`.
 pub fn gif_frame_times(duration_ms: u64, fps: u32) -> Vec<u64> {
     let fps = u64::from(fps.clamp(1, 30));
-    let n = (duration_ms * fps / 1000).clamp(1, 10_000);
+    let n = (duration_ms.saturating_mul(fps) / 1000).clamp(1, 10_000);
     (0..n).map(|i| i * 1000 / fps).collect()
 }
 

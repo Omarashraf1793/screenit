@@ -7,7 +7,7 @@ use screenit_engine::Session;
 use screenit_ui_egui::{UiEvent, Waker};
 use std::sync::mpsc;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
-use tray_icon::{Icon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 fn data_dir() -> std::path::PathBuf {
     std::env::var_os("LOCALAPPDATA")
@@ -27,8 +27,8 @@ fn main() {
     // real app has exited, then starts the new version.
     let args: Vec<String> = std::env::args().collect();
     let dir = data_dir();
-    diag::init(&dir, &args);
     if let Some((msi, pid)) = screenit_platform::update::apply_request(&args) {
+        diag::init(&dir, &args);
         log::info!("installing update {}", msi.display());
         std::process::exit(screenit_platform::update::apply_update(&msi, pid));
     }
@@ -37,10 +37,10 @@ fn main() {
     let activation = match acquire() {
         Instance::First(a) => a,
         Instance::Existing => {
-            log::info!("screenIt is already running; asked it to come forward");
             return;
         }
     };
+    diag::init(&dir, &args);
     let services = screenit_platform::services();
     let mut session = Session::new(services);
     if let Ok(lib) = screenit_library::Library::open(&dir.join("library")) {
@@ -167,7 +167,12 @@ fn main() {
             }
         });
 
-        // Tray icon: keep it alive for the life of the process.
+        // Tray icon: keep it alive on the UI thread for the life of the run loop, then drop
+        // cleanly on exit so Windows removes the icon immediately instead of leaving a ghost.
+        thread_local! {
+            static TRAY_SLOT: std::cell::RefCell<Option<TrayIcon>> =
+                const { std::cell::RefCell::new(None) };
+        }
         let menu = Menu::new();
         let open = MenuItem::new(screenit_i18n::t("tray.open"), true, None);
         let capture = MenuItem::new(screenit_i18n::t("tray.capture"), true, None);
@@ -180,8 +185,22 @@ fn main() {
             builder = builder.with_icon(icon);
         }
         if let Ok(tray) = builder.build() {
-            std::mem::forget(tray);
+            TRAY_SLOT.with(|s| *s.borrow_mut() = Some(tray));
         }
+        let (t_click, w_click) = (tx.clone(), waker.clone());
+        std::thread::spawn(move || {
+            for ev in TrayIconEvent::receiver() {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = ev
+                {
+                    let _ = t_click.send(UiEvent::Show);
+                    w_click.wake();
+                }
+            }
+        });
         let (open_id, capture_id, quit_id) =
             (open.id().clone(), capture.id().clone(), quit.id().clone());
         let (t, w) = (tx, waker);

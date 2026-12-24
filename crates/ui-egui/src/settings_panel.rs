@@ -228,7 +228,11 @@ impl UiApp {
             });
         self.settings_tab = tab;
 
-        let mut s = self.session.settings.clone();
+        let mut s = self
+            .settings_draft
+            .as_ref()
+            .map(|(_, d)| d.clone())
+            .unwrap_or_else(|| self.session.settings.clone());
         egui::CentralPanel::default()
             .frame(theme::panel_frame(theme::BG, 24))
             .show(ui, |ui| {
@@ -251,22 +255,49 @@ impl UiApp {
                 });
             });
         if s != self.session.settings {
-            match self.session.replace_settings(s) {
-                Ok(()) => {
-                    let r = &self.session.settings.recording;
-                    self.rec_opts.mic = r.microphone;
-                    self.rec_opts.system = r.system_audio;
-                    self.sync_auto_save_pref();
-                }
-                Err(e) => self.status = format!("settings: {e}"),
+            if ctx.wants_keyboard_input() {
+                self.settings_draft = Some((std::time::Instant::now(), s));
+                ctx.request_repaint_after(std::time::Duration::from_millis(450));
+            } else {
+                self.settings_draft = None;
+                self.commit_settings(s);
             }
+        } else {
+            self.settings_draft = None;
         }
         if let Some(target) = open_nav {
+            self.flush_settings_draft(&ctx, true);
             if target == View::About {
                 self.open_about(&ctx);
             } else {
                 self.enter_view(&ctx, target);
             }
+        }
+    }
+
+    pub(crate) fn flush_settings_draft(&mut self, ctx: &egui::Context, force: bool) {
+        let Some((at, draft)) = &self.settings_draft else {
+            return;
+        };
+        if !force
+            && (ctx.wants_keyboard_input() && at.elapsed() < std::time::Duration::from_millis(400))
+        {
+            return;
+        }
+        let next = draft.clone();
+        self.settings_draft = None;
+        self.commit_settings(next);
+    }
+
+    fn commit_settings(&mut self, s: Settings) {
+        match self.session.replace_settings(s) {
+            Ok(()) => {
+                let r = &self.session.settings.recording;
+                self.rec_opts.mic = r.microphone;
+                self.rec_opts.system = r.system_audio;
+                self.sync_auto_save_pref();
+            }
+            Err(e) => self.status = format!("settings: {e}"),
         }
     }
 
@@ -470,10 +501,10 @@ impl UiApp {
         if !has_ar && o.language == "ar" {
             ui.colored_label(theme::WARN_TEXT, t("ocr.missing_ar"));
         }
-        if ui.small_button(t("ocr.open_lang")).clicked() {
-            let _ = std::process::Command::new("cmd")
-                .args(["/C", "start", "", "ms-settings:regionlanguage"])
-                .spawn();
+        if ui.small_button(t("ocr.open_lang")).clicked()
+            && let Err(e) = screenit_platform::shell::open_url("ms-settings:regionlanguage")
+        {
+            self.status = e;
         }
         ui.add_space(14.0);
         ui.label(egui::RichText::new(t("ocr.server")).strong());
@@ -628,11 +659,12 @@ impl UiApp {
                     .suffix(" s"),
             );
         });
+        let has_server = sp.has_stt_server();
         let cfg = sp.stt_config();
         crate::h_row(ui, |ui| {
             if ui
                 .add_enabled(
-                    self.speech_rx.is_none(),
+                    self.speech_rx.is_none() && has_server,
                     egui::Button::new("Test connection"),
                 )
                 .clicked()
@@ -663,12 +695,6 @@ impl UiApp {
 
     /// Which transcriber to use, and the built-in Whisper models.
     fn transcription_form(&mut self, ui: &mut egui::Ui, s: &mut Settings) {
-        const ENGINES: [(&str, &str); 4] = [
-            ("auto", "Automatic"),
-            ("whisper", "Built-in Whisper (best, offline)"),
-            ("windows", "Windows recognizer (basic)"),
-            ("server", "Speech server (below)"),
-        ];
         let sp = &mut s.speech;
         ui.label(egui::RichText::new("Transcription").strong());
         ui.label(
@@ -681,24 +707,14 @@ impl UiApp {
         );
         ui.add_space(6.0);
         row(ui, "Transcribe with", |ui| {
-            let cur = ENGINES
-                .iter()
-                .find(|(k, _)| sp.stt_engine.eq_ignore_ascii_case(k))
-                .map_or("Automatic", |(_, l)| *l);
-            egui::ComboBox::from_id_salt("stt_engine")
-                .selected_text(cur)
-                .width(260.0)
-                .show_ui(ui, |ui| {
-                    for (k, l) in ENGINES {
-                        if ui.selectable_label(sp.stt_engine == k, l).clicked() {
-                            sp.stt_engine = k.to_string();
-                        }
-                    }
-                });
+            let items = opts(&[
+                ("auto", "Automatic".into()),
+                ("whisper", "Built-in Whisper (best, offline)".into()),
+                ("windows", "Windows recognizer (basic)".into()),
+                ("server", "Speech server (below)".into()),
+            ]);
+            combo(ui, "stt_engine", &mut sp.stt_engine, &items);
         });
-        if self.model_dl {
-            self.poll_model_download(ui.ctx());
-        }
         let models: Vec<(String, u64, String, bool)> = self
             .session
             .services
@@ -768,12 +784,16 @@ impl UiApp {
         }
     }
 
-    fn poll_model_download(&mut self, ctx: &egui::Context) {
+    pub(crate) fn poll_model_download(&mut self, ctx: &egui::Context) {
         ctx.request_repaint_after(std::time::Duration::from_millis(300));
         let Ok(st) = self.session.dispatch("tutor.status", &json!({})) else {
             return;
         };
+        let is_ours = st["kind"].as_str() == Some("model_dl");
         if st["running"].as_bool().unwrap_or(false) {
+            if !is_ours {
+                return;
+            }
             let (d, t) = (
                 st["progress_done"].as_u64().unwrap_or(0),
                 st["progress_total"].as_u64().unwrap_or(0),
@@ -784,6 +804,9 @@ impl UiApp {
             return;
         }
         self.model_dl = false;
+        if !is_ours {
+            return;
+        }
         self.model_msg = match st["error"].as_str() {
             Some(e) => format!("Download failed: {e}"),
             None => "Downloaded. Transcribe now uses built-in Whisper.".into(),

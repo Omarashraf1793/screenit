@@ -101,11 +101,29 @@ impl<'a> Args<'a> {
         }
     }
 
+    pub fn opt_i64(&self, k: &str) -> Result<Option<i64>, CommandError> {
+        match self.raw(k) {
+            None => Ok(None),
+            Some(v) => v
+                .as_i64()
+                .map(Some)
+                .ok_or_else(|| perr(format!("`{k}` must be an integer"))),
+        }
+    }
+
     pub fn u64(&self, k: &str) -> Result<u64, CommandError> {
-        self.raw(k)
-            .ok_or_else(|| perr(format!("missing parameter `{k}`")))?
-            .as_u64()
-            .ok_or_else(|| perr(format!("`{k}` must be a non-negative integer")))
+        self.opt_u64(k)?
+            .ok_or_else(|| perr(format!("missing parameter `{k}`")))
+    }
+
+    pub fn opt_u64(&self, k: &str) -> Result<Option<u64>, CommandError> {
+        match self.raw(k) {
+            None => Ok(None),
+            Some(v) => v
+                .as_u64()
+                .map(Some)
+                .ok_or_else(|| perr(format!("`{k}` must be a non-negative integer"))),
+        }
     }
 
     pub fn str(&self, k: &str) -> Result<&'a str, CommandError> {

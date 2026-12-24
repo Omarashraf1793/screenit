@@ -33,6 +33,7 @@ pub fn spawn(keys: Vec<Hotkey>, tx: Sender<usize>, wake: impl Fn() + Send + 'sta
             }
         }
         let _ = res_tx.send(failed);
+        // SAFETY: MSG is plain old data populated immediately by GetMessageW.
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         // SAFETY: standard message loop; `msg` is a valid out-pointer.
         while unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) } > 0 {

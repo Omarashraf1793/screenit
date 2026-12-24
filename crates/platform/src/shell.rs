@@ -117,7 +117,7 @@ pub fn save_dialog(
     Some(with_chosen_extension(chosen.0, pattern))
 }
 
-/// True for a plain `https://` address with no quotes or control characters.
+/// True for a plain `https://` address with no quotes, shell metacharacters, or control chars.
 pub fn https_url(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
         return false;
@@ -125,24 +125,39 @@ pub fn https_url(url: &str) -> bool {
     !rest.is_empty()
         && rest.chars().all(|c| {
             c.is_ascii_alphanumeric()
-                || matches!(
-                    c,
-                    '.' | '/' | '-' | '_' | '?' | '=' | '&' | '%' | '#' | ':' | '~' | '+'
-                )
+                || matches!(c, '.' | '/' | '-' | '_' | '?' | '=' | '#' | ':' | '~' | '+')
         })
 }
 
-/// Open `url` in the default browser. Anything that is not a plain https address is ignored.
+/// Open `url` in the default browser using `ShellExecuteW` (never `cmd.exe`), so shell
+/// metacharacters like `&` or `%` cannot inject commands or expand environment variables.
+/// Also accepts `ms-settings:regionlanguage` for the Windows language settings page.
 pub fn open_url(url: &str) -> bool {
-    if !https_url(url) {
+    if !https_url(url) && url != "ms-settings:regionlanguage" {
         return false;
     }
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new("cmd.exe")
-        .args(["/C", "start", "", url])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .is_ok()
+    shell_execute_open(url)
+}
+
+fn shell_execute_open(target: &str) -> bool {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let verb = wide("open");
+    let file = wide(target);
+    // SAFETY: `verb` and `file` are NUL-terminated UTF-16 strings that outlive the call;
+    // null hwnd/parameters/directory are permitted by ShellExecuteW.
+    let rc = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    (rc as isize) > 32
 }
 
 /// Open Explorer with `path` selected (or the folder itself if it is a directory).
@@ -167,6 +182,8 @@ mod tests {
         assert!(https_url("https://github.com/Busbar2297/screenit"));
         assert!(!https_url("http://github.com/Busbar2297/screenit"));
         assert!(!https_url("https://evil.example/\" & calc"));
+        assert!(!https_url("https://evil.example/?a=1&calc"));
+        assert!(!https_url("https://evil.example/%TEMP%"));
         assert!(!https_url("https://"));
         assert!(!open_url("notepad.exe"));
     }

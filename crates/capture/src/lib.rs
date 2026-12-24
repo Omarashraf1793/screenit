@@ -564,6 +564,9 @@ fn overlap_matches(
     rows: u32,
     span: &CmpSpan,
 ) -> bool {
+    if rows == 0 {
+        return false;
+    }
     let limit = span.n as u32 / 4;
     let mut band: Option<(u32, u32)> = None;
     for i in 0..rows {
@@ -959,7 +962,7 @@ pub fn parse_hotkey(s: &str) -> Result<Hotkey, CaptureError> {
         }
         _ => return Err(bad("unknown key")),
     };
-    if hk.vk != 0x2C && !(hk.ctrl || hk.alt || hk.win || hk.shift) && !k.starts_with('f') {
+    if hk.vk != 0x2C && !(hk.ctrl || hk.alt || hk.win) && !k.starts_with('f') {
         return Err(bad("needs a modifier"));
     }
     Ok(hk)
@@ -1515,7 +1518,7 @@ mod tests {
         assert_eq!(h.vk, u32::from(b'S'));
         assert_eq!(parse_hotkey("PrintScreen").unwrap().vk, 0x2C);
         assert_eq!(parse_hotkey("alt+f9").unwrap().vk, 0x78);
-        for bad in ["", "Ctrl+", "Hyper+X", "S", "F99", "Ctrl+é", "+++"] {
+        for bad in ["", "Ctrl+", "Hyper+X", "S", "Shift+A", "F99", "Ctrl+é", "+++"] {
             assert!(parse_hotkey(bad).is_err(), "{bad}");
         }
         let mut a = Preset::new("a", Selection::LastRegion);

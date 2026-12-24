@@ -30,6 +30,21 @@ fn even(v: u32) -> u32 {
     (v & !1).max(2)
 }
 
+fn same_path(a: &Path, b: &Path) -> bool {
+    if let (Ok(x), Ok(y)) = (a.canonicalize(), b.canonicalize()) {
+        return x == y;
+    }
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('/', "\\");
+        if cfg!(windows) {
+            s.to_ascii_lowercase()
+        } else {
+            s
+        }
+    };
+    norm(a) == norm(b)
+}
+
 fn mp4_out(a: &Args<'_>) -> Result<PathBuf, CommandError> {
     let out = PathBuf::from(a.str("output")?);
     if out
@@ -38,7 +53,9 @@ fn mp4_out(a: &Args<'_>) -> Result<PathBuf, CommandError> {
     {
         return Err(CommandError::Params("output must be an .mp4 path".into()));
     }
-    if let Some(d) = out.parent() {
+    if let Some(d) = out.parent()
+        && !d.as_os_str().is_empty()
+    {
         std::fs::create_dir_all(d).map_err(CommandError::failed)?;
     }
     Ok(out)
@@ -48,15 +65,18 @@ fn mp4_out(a: &Args<'_>) -> Result<PathBuf, CommandError> {
 fn render(s: &Session, clips: &[PathBuf], edit: &EditList, fps: u32, out: &Path) -> CmdResult {
     let (reader, writer) = services(s)?;
     let info = reader.probe(&clips[0]).map_err(CommandError::failed)?;
+    if info.width == 0 || info.height == 0 {
+        return Err(CommandError::Failed("video has invalid dimensions".into()));
+    }
     let (w, h) = (even(info.width), even(info.height));
     let total = edit.total_ms();
-    let n = (total * u64::from(fps) / 1000).clamp(1, 200_000);
+    let n = (total.saturating_mul(u64::from(fps)) / 1000).clamp(1, 200_000);
     let mut i = 0u64;
     let mut frames = std::iter::from_fn(|| {
         if i >= n {
             return None;
         }
-        let t = i * 1000 / u64::from(fps);
+        let t = i.saturating_mul(1000) / u64::from(fps);
         i += 1;
         let Some((clip, ms)) = edit.map_time(t.min(total.saturating_sub(1))) else {
             return Some(Err(RecordError::BadEdit(
@@ -92,19 +112,31 @@ fn fps_of(a: &Args<'_>) -> Result<u32, CommandError> {
 fn trim(s: &mut Session, p: &Value) -> CmdResult {
     let a = Args::new(p, &["path", "start_ms", "end_ms", "output", "fps"])?;
     let path = a.str("path")?;
+    let out = mp4_out(&a)?;
+    if same_path(Path::new(path), &out) {
+        return Err(CommandError::Params(
+            "output must differ from input video".into(),
+        ));
+    }
     let mut e = EditList::from_clip(0, probe_ms(s, path)?);
-    e.trim(u64::from(a.u32("start_ms")?), u64::from(a.u32("end_ms")?))
+    e.trim(a.u64("start_ms")?, a.u64("end_ms")?)
         .map_err(CommandError::failed)?;
-    render(s, &[path.into()], &e, fps_of(&a)?, &mp4_out(&a)?)
+    render(s, &[path.into()], &e, fps_of(&a)?, &out)
 }
 
 fn cut(s: &mut Session, p: &Value) -> CmdResult {
     let a = Args::new(p, &["path", "from_ms", "to_ms", "output", "fps"])?;
     let path = a.str("path")?;
+    let out = mp4_out(&a)?;
+    if same_path(Path::new(path), &out) {
+        return Err(CommandError::Params(
+            "output must differ from input video".into(),
+        ));
+    }
     let mut e = EditList::from_clip(0, probe_ms(s, path)?);
-    e.cut(u64::from(a.u32("from_ms")?), u64::from(a.u32("to_ms")?))
+    e.cut(a.u64("from_ms")?, a.u64("to_ms")?)
         .map_err(CommandError::failed)?;
-    render(s, &[path.into()], &e, fps_of(&a)?, &mp4_out(&a)?)
+    render(s, &[path.into()], &e, fps_of(&a)?, &out)
 }
 
 fn combine(s: &mut Session, p: &Value) -> CmdResult {
@@ -121,14 +153,22 @@ fn combine(s: &mut Session, p: &Value) -> CmdResult {
     if paths.len() < 2 || paths.len() > 32 {
         return Err(CommandError::Params("`paths` needs 2..=32 clips".into()));
     }
+    let out = mp4_out(&a)?;
+    if paths.iter().any(|p| same_path(p, &out)) {
+        return Err(CommandError::Params(
+            "output must differ from input clips".into(),
+        ));
+    }
     let mut e = EditList::default();
     for (i, pa) in paths.iter().enumerate() {
         e.combine(&EditList::from_clip(i, probe_ms(s, &pa.to_string_lossy())?));
     }
-    render(s, &paths, &e, fps_of(&a)?, &mp4_out(&a)?)
+    render(s, &paths, &e, fps_of(&a)?, &out)
 }
 
 fn gif(s: &mut Session, p: &Value) -> CmdResult {
+    const MAX_GIF_FRAMES: usize = 600;
+    const MAX_GIF_BYTES: u64 = 256 * 1024 * 1024;
     let a = Args::new(
         p,
         &["path", "output", "fps", "start_ms", "end_ms", "max_width"],
@@ -142,10 +182,22 @@ fn gif(s: &mut Session, p: &Value) -> CmdResult {
     {
         return Err(CommandError::Params("output must be a .gif path".into()));
     }
+    if same_path(&path, &out) {
+        return Err(CommandError::Params(
+            "output must differ from input video".into(),
+        ));
+    }
+    if let Some(d) = out.parent()
+        && !d.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(d).map_err(CommandError::failed)?;
+    }
     let info = reader.probe(&path).map_err(CommandError::failed)?;
-    let start = u64::from(a.opt_u32("start_ms")?.unwrap_or(0));
-    let end =
-        u64::from(a.opt_u32("end_ms")?.unwrap_or(info.duration_ms as u32)).min(info.duration_ms);
+    let start = a.opt_u64("start_ms")?.unwrap_or(0);
+    let end = a
+        .opt_u64("end_ms")?
+        .unwrap_or(info.duration_ms)
+        .min(info.duration_ms);
     if start >= end {
         return Err(CommandError::Params(
             "start_ms must be before end_ms".into(),
@@ -153,14 +205,27 @@ fn gif(s: &mut Session, p: &Value) -> CmdResult {
     }
     let fps = a.opt_u32("fps")?.unwrap_or(10).clamp(1, 30);
     let max_w = a.opt_u32("max_width")?.unwrap_or(640).clamp(16, 4096);
+    let times = gif_frame_times(end - start, fps);
+    if times.len() > MAX_GIF_FRAMES {
+        return Err(CommandError::Params(
+            "GIF exceeds 600 frames; shorten range or lower fps".into(),
+        ));
+    }
     let mut frames: Vec<Raster> = Vec::new();
-    for t in gif_frame_times(end - start, fps) {
+    let mut used = 0u64;
+    for t in times {
         let mut f = reader
-            .frame_at(&path, start + t)
+            .frame_at(&path, start.saturating_add(t))
             .map_err(CommandError::failed)?;
         if f.width() > max_w {
             let h = (u64::from(f.height()) * u64::from(max_w) / u64::from(f.width())).max(1) as u32;
             f = screenit_algo::resize(&f, max_w, h).map_err(CommandError::failed)?;
+        }
+        used = used.saturating_add(u64::from(f.width()) * u64::from(f.height()) * 4);
+        if used > MAX_GIF_BYTES {
+            return Err(CommandError::Failed(
+                "GIF frame memory limit reached".into(),
+            ));
         }
         frames.push(f);
     }
@@ -170,29 +235,44 @@ fn gif(s: &mut Session, p: &Value) -> CmdResult {
 }
 
 fn from_images(s: &mut Session, p: &Value) -> CmdResult {
+    const MAX_IMG_FILE_BYTES: u64 = 128 * 1024 * 1024;
+    const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
     let a = Args::new(p, &["paths", "output", "ms_each", "fps"])?;
     let (_, writer) = services(s)?;
-    let imgs: Vec<Raster> = a
-        .array("paths")?
-        .iter()
-        .map(|v| {
-            let path = v
-                .as_str()
-                .ok_or_else(|| CommandError::Params("paths must be strings".into()))?;
-            let bytes = std::fs::read(path).map_err(CommandError::failed)?;
-            codecs::decode(&bytes).map_err(CommandError::failed)
-        })
-        .collect::<Result<_, _>>()?;
-    if imgs.is_empty() || imgs.len() > 500 {
+    let raw_paths = a.array("paths")?;
+    if raw_paths.is_empty() || raw_paths.len() > 500 {
         return Err(CommandError::Params("`paths` needs 1..=500 images".into()));
+    }
+    let mut imgs: Vec<Raster> = Vec::new();
+    let mut used = 0u64;
+    for v in raw_paths {
+        let path = v
+            .as_str()
+            .ok_or_else(|| CommandError::Params("paths must be strings".into()))?;
+        let len = std::fs::metadata(path).map_err(CommandError::failed)?.len();
+        if len > MAX_IMG_FILE_BYTES {
+            return Err(CommandError::Failed("image file is too large".into()));
+        }
+        let bytes = std::fs::read(path).map_err(CommandError::failed)?;
+        let img = codecs::decode(&bytes).map_err(CommandError::failed)?;
+        used = used.saturating_add(u64::from(img.width()) * u64::from(img.height()) * 4);
+        if used > MAX_TOTAL_BYTES {
+            return Err(CommandError::Failed(
+                "decoded images exceed memory limit".into(),
+            ));
+        }
+        imgs.push(img);
+    }
+    if imgs[0].width() == 0 || imgs[0].height() == 0 {
+        return Err(CommandError::Failed("image has invalid dimensions".into()));
     }
     let out = mp4_out(&a)?;
     let fps = fps_of(&a)?;
     let ms_each = u64::from(a.opt_u32("ms_each")?.unwrap_or(2000).clamp(100, 60_000));
     let (w, h) = (even(imgs[0].width()), even(imgs[0].height()));
-    let per = (ms_each * u64::from(fps) / 1000).max(1);
+    let per = (ms_each.saturating_mul(u64::from(fps)) / 1000).max(1);
     let mut k = 0u64;
-    let total = per * imgs.len() as u64;
+    let total = per.saturating_mul(imgs.len() as u64);
     let mut frames = std::iter::from_fn(|| {
         if k >= total {
             return None;
@@ -222,14 +302,21 @@ fn export(_s: &mut Session, p: &Value) -> CmdResult {
         )));
     }
     let out = mp4_out(&a)?;
-    let same = match (src.canonicalize(), out.canonicalize()) {
-        (Ok(x), Ok(y)) => x == y,
-        _ => false,
-    };
-    let bytes = if same {
+    let bytes = if same_path(&src, &out) {
         std::fs::metadata(&src).map_err(CommandError::failed)?.len()
     } else {
-        std::fs::copy(&src, &out).map_err(CommandError::failed)?
+        let mut tmp = out.as_os_str().to_owned();
+        tmp.push(format!(".{}.tmp", std::process::id()));
+        let tmp = PathBuf::from(tmp);
+        let bytes = std::fs::copy(&src, &tmp).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            CommandError::failed(e)
+        })?;
+        if let Err(e) = std::fs::rename(&tmp, &out) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(CommandError::failed(e));
+        }
+        bytes
     };
     Ok(json!({"path": out, "bytes": bytes}))
 }

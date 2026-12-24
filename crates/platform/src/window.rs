@@ -265,12 +265,38 @@ pub fn show_without_activating() {
     unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
 }
 
+/// Pure bounds helper: true when `(x, y)` lies within the virtual screen rectangle.
+pub fn point_in_rect(x: i32, y: i32, vx: i32, vy: i32, vw: i32, vh: i32) -> bool {
+    if vw <= 0 || vh <= 0 {
+        return false;
+    }
+    x >= vx
+        && y >= vy
+        && x < vx.saturating_add(vw)
+        && y < vy.saturating_add(vh)
+}
+
+/// True when physical pixel `(x, y)` lies on any connected monitor. Unlike a fixed `-30_000`
+/// cutoff, this remains correct when DPI scaling turns `-32_000` into `-21_333` (150% DPI) or
+/// `-16_000` (200% DPI), and handles negative secondary-monitor coordinates.
+pub fn is_on_virtual_screen(x: i32, y: i32) -> bool {
+    // SAFETY: plain system metric queries with no pointers.
+    unsafe {
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        point_in_rect(x, y, vx, vy, vw, vh)
+    }
+}
+
 /// Where a minimized window comes back to. The iconic rectangle is off-screen and must not be
 /// saved as the home position.
 pub fn restored_origin() -> Option<(i32, i32)> {
     let h = main_window()?;
     let mut place = WINDOWPLACEMENT {
         length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        // SAFETY: WINDOWPLACEMENT is plain data; zeroed is valid before `length` is set.
         ..unsafe { std::mem::zeroed() }
     };
     // SAFETY: `place.length` is set and `h` is a window of this process.
@@ -278,7 +304,7 @@ pub fn restored_origin() -> Option<(i32, i32)> {
         return None;
     }
     let (x, y) = (place.rcNormalPosition.left, place.rcNormalPosition.top);
-    (x > -30_000 && y > -30_000).then_some((x, y))
+    is_on_virtual_screen(x, y).then_some((x, y))
 }
 
 /// Bring one of our windows to the front. `SetForegroundWindow` alone fails for a process that
@@ -778,11 +804,11 @@ pub fn center_on_monitor(anchor: Option<(i32, i32)>) -> bool {
     if w <= 0 || ht <= 0 {
         return false;
     }
-    let monitor = if let Some((ax, ay)) = anchor.filter(|&(x, y)| x > -30_000 && y > -30_000) {
+    let monitor = if let Some((ax, ay)) = anchor.filter(|&(x, y)| is_on_virtual_screen(x, y)) {
         let pt = windows_sys::Win32::Foundation::POINT { x: ax, y: ay };
         // SAFETY: plain value argument; nearest monitor is returned for any point.
         unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) }
-    } else if outer.left < -30_000 || outer.top < -30_000 {
+    } else if !is_on_virtual_screen(outer.left, outer.top) {
         let origin = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
         // SAFETY: plain value argument; nearest monitor (primary) is returned.
         unsafe { MonitorFromPoint(origin, MONITOR_DEFAULTTONEAREST) }
@@ -863,5 +889,18 @@ mod tests {
         assert!(super::should_surface(false, false, true, false));
         assert!(!super::should_yield(true, true, false));
         assert!(!super::should_yield(false, false, true));
+    }
+
+    #[test]
+    fn virtual_screen_check_rejects_dpi_scaled_tray_coordinates() {
+        // Single 1920x1080 display at (0,0): -32000 scaled by 150% (-21333) or 200% (-16000)
+        // must NOT be mistaken for an on-screen window.
+        assert!(!super::point_in_rect(-21_333, -21_333, 0, 0, 1920, 1080));
+        assert!(!super::point_in_rect(-16_000, -16_000, 0, 0, 1920, 1080));
+        assert!(super::point_in_rect(0, 0, 0, 0, 1920, 1080));
+        // Secondary monitor to the left at (-1920, 0).
+        assert!(super::point_in_rect(-100, 50, -1920, 0, 3840, 1080));
+        assert!(!super::point_in_rect(-21_333, -21_333, -1920, 0, 3840, 1080));
+        assert!(!super::point_in_rect(0, 0, 0, 0, 0, 1080));
     }
 }

@@ -269,12 +269,19 @@ fn one_of(what: &str, v: &str, allowed: &[&str]) -> Result<(), CommandError> {
 }
 
 impl Settings {
-    /// Read a settings file; anything wrong yields defaults.
+    /// Read a settings file; anything wrong yields defaults (backing up corrupt JSON).
     pub fn load(path: &Path) -> Self {
         let Ok(text) = std::fs::read_to_string(path) else {
             return Self::default();
         };
-        let mut s: Settings = serde_json::from_str(&text).unwrap_or_default();
+        let mut s: Settings = match serde_json::from_str(&text) {
+            Ok(s) => s,
+            Err(_) => {
+                let bak = path.with_extension("json.bak");
+                let _ = std::fs::copy(path, bak);
+                return Self::default();
+            }
+        };
         s.sanitize();
         s
     }
@@ -282,14 +289,20 @@ impl Settings {
     /// Atomic write: temp file then rename.
     pub fn save(&self, path: &Path) -> Result<(), CommandError> {
         let io = |e: std::io::Error| CommandError::Failed(format!("settings: {e}"));
-        if let Some(dir) = path.parent() {
+        if let Some(dir) = path.parent()
+            && !dir.as_os_str().is_empty()
+        {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| CommandError::Failed(format!("settings: {e}")))?;
         let tmp = path.with_extension("json.tmp");
         std::fs::write(&tmp, text).map_err(io)?;
-        std::fs::rename(&tmp, path).map_err(io)
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(io(e));
+        }
+        Ok(())
     }
 
     /// Replace invalid values with defaults (used for hand-edited files).
@@ -348,6 +361,15 @@ impl Settings {
         }
         if self.updates.skipped_version.len() > 32 {
             self.updates.skipped_version.clear();
+        }
+        if self.general.language.len() > 16
+            || !self
+                .general
+                .language
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            self.general.language = d.general.language.clone();
         }
     }
 
@@ -424,10 +446,14 @@ impl Session {
         let g = self.settings.general.clone();
         self.prefs.copy_to_clipboard = g.copy_to_clipboard;
         self.prefs.include_cursor = g.include_cursor;
-        self.prefs.auto_save_dir = if g.save_dir.trim().is_empty() {
-            self.default_save_dir.clone()
+        self.prefs.auto_save_dir = if self.settings.is_silent() {
+            if g.save_dir.trim().is_empty() {
+                self.default_save_dir.clone()
+            } else {
+                Some(PathBuf::from(g.save_dir.trim()))
+            }
         } else {
-            Some(PathBuf::from(g.save_dir.trim()))
+            None
         };
     }
 
@@ -443,7 +469,7 @@ impl Session {
     /// Load settings from `path` and remember it for later saves.
     pub fn use_settings_file(&mut self, path: PathBuf) {
         self.settings = Settings::load(&path);
-        if let Some(p) = self.settings.presets.clone().filter(|p| !p.is_empty()) {
+        if let Some(p) = self.settings.presets.clone() {
             self.presets = p;
         }
         self.settings_path = Some(path);
@@ -460,9 +486,6 @@ impl Session {
             next.general.start_with_windows,
             next.general.start_minimized,
         );
-        self.settings = next;
-        self.apply_settings();
-        self.persist_settings()?;
         if old != new
             && let Some(hook) = self.on_autostart.clone()
             && !hook(new.0, new.1)
@@ -471,7 +494,9 @@ impl Session {
                 "could not update the Windows startup entry".into(),
             ));
         }
-        Ok(())
+        self.settings = next;
+        self.apply_settings();
+        self.persist_settings()
     }
 
     /// Replace all settings at once (the Settings form); invalid input is rejected.
@@ -658,6 +683,24 @@ mod tests {
             .unwrap();
         assert!(s.prefs.copy_to_clipboard);
         s.set_setting("general.save_dir", json!("D:/caps")).unwrap();
+        assert_eq!(s.prefs.auto_save_dir, None);
+        s.set_setting("general.after_capture", json!("silent"))
+            .unwrap();
         assert_eq!(s.prefs.auto_save_dir, Some(PathBuf::from("D:/caps")));
+    }
+
+    #[test]
+    fn sanitize_repairs_invalid_language_and_backups_corrupt_file() {
+        let p = tmp("lang");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "{ broken json").unwrap();
+        assert_eq!(Settings::load(&p), Settings::default());
+        assert!(p.with_extension("json.bak").is_file());
+        let mut s = Settings::default();
+        s.general.language = "bad lang!".into();
+        assert!(s.validate().is_err());
+        s.sanitize();
+        assert_eq!(s.general.language, "en");
+        assert!(s.validate().is_ok());
     }
 }

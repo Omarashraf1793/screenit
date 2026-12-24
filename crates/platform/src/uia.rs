@@ -73,7 +73,7 @@ fn query(hwnds: &[u64]) -> windows::core::Result<Vec<Rect>> {
                     continue;
                 };
                 let (w, h) = (r.right - r.left, r.bottom - r.top);
-                if w > 0 && h > 0 && r.left > -30000 {
+                if w > 0 && h > 0 && crate::window::is_on_virtual_screen(r.left, r.top) {
                     out.push(Rect::new(r.left, r.top, w as u32, h as u32));
                 }
             }

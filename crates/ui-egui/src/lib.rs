@@ -217,7 +217,9 @@ pub struct UiApp {
     /// Frames left to keep asking for a maximized library window.
     max_goal: u8,
     lib_query: String,
+    pub(crate) lib_cache: (u64, String, Option<Instant>, Vec<Value>),
     pub(crate) thumbs: HashMap<u64, Option<egui::TextureHandle>>,
+    pub(crate) thumb_order: std::collections::VecDeque<u64>,
     pub(crate) thumb_pending: std::collections::HashSet<u64>,
     pub(crate) capture_mode: CaptureMode,
     pub(crate) recent_open: bool,
@@ -240,8 +242,12 @@ pub struct UiApp {
     scroll: Option<scrolling::ScrollRun>,
     /// Last file written (capture, export, recording): drives "Show in folder".
     pub(crate) last_saved: Option<std::path::PathBuf>,
+    /// Source library file currently open in the editor (kept separate from exports).
+    pub(crate) open_source_path: Option<std::path::PathBuf>,
     /// Last folder picked in a Save As dialog during this session.
     pub(crate) last_export_dir: Option<std::path::PathBuf>,
+    /// Debounced settings edits while typing into text fields.
+    pub(crate) settings_draft: Option<(Instant, screenit_engine::settings::Settings)>,
     /// Center the window once sizing/un-maximizing/restore settles.
     center_pending: bool,
     /// The dark title bar has been applied to the native window.
@@ -328,7 +334,9 @@ impl UiApp {
             view_goal: None,
             max_goal: 0,
             lib_query: String::new(),
+            lib_cache: (0, String::new(), None, Vec::new()),
             thumbs: HashMap::new(),
+            thumb_order: std::collections::VecDeque::new(),
             thumb_pending: std::collections::HashSet::new(),
             capture_mode: CaptureMode::AllInOne,
             recent_open: true,
@@ -346,7 +354,9 @@ impl UiApp {
             recording: None,
             scroll: None,
             last_saved: None,
+            open_source_path: None,
             last_export_dir: None,
+            settings_draft: None,
             center_pending: false,
             framed: false,
             quit: false,
@@ -413,8 +423,8 @@ impl UiApp {
             if screenit_platform::window::is_iconic() {
                 self.saved_pos = screenit_platform::window::restored_origin();
                 screenit_platform::window::show_without_activating();
-            } else if let Some(p) =
-                screenit_platform::window::main_position().filter(|p| p.0 > -30000)
+            } else if let Some(p) = screenit_platform::window::main_position()
+                .filter(|&(x, y)| screenit_platform::window::is_on_virtual_screen(x, y))
             {
                 self.saved_pos = Some(p);
             }
@@ -616,7 +626,9 @@ impl UiApp {
 
     /// Park the window in the tray: no taskbar button, off-screen, still processing events.
     fn send_to_tray(&mut self) {
-        if let Some(p) = screenit_platform::window::main_position().filter(|p| p.0 > -30000) {
+        if let Some(p) = screenit_platform::window::main_position()
+            .filter(|&(x, y)| screenit_platform::window::is_on_virtual_screen(x, y))
+        {
             self.home = Some(p);
         }
         screenit_platform::window::enter_tray();
@@ -670,26 +682,17 @@ impl UiApp {
         self.surface_pokes = 2;
     }
 
-    /// A start-with-Windows window is created off-screen and can stay the foreground window,
-    /// so its taskbar button looks pressed and a click never brings it up. Yield once, then
-    /// show it when the user activates that button or the window is moved onto a monitor.
-    fn watch_parked_window(&mut self, ctx: &egui::Context) {
+    /// Keep a tray-parked window hidden without a taskbar button until the user explicitly opens
+    /// it (tray click/menu, relaunch, or capture/tutor flow). Never auto-restore based on
+    /// `GetForegroundWindow`, `IsIconic`, or DPI-scaled off-screen coordinates.
+    fn watch_parked_window(&mut self, _ctx: &egui::Context) {
         if !self.tray {
             return;
         }
-        let on_screen = screenit_platform::window::main_position().is_some_and(|p| p.0 > -30000);
-        let iconic = screenit_platform::window::is_iconic();
-        let foreground = screenit_platform::window::is_foreground();
-        if screenit_platform::window::should_surface(
-            iconic,
-            foreground,
-            on_screen,
-            self.tray_background,
-        ) {
-            self.restore_window(ctx);
-            return;
-        }
         screenit_platform::window::repair_parked_style();
+        let on_screen = screenit_platform::window::main_position()
+            .is_some_and(|(x, y)| screenit_platform::window::is_on_virtual_screen(x, y));
+        let foreground = screenit_platform::window::is_foreground();
         if screenit_platform::window::should_yield(foreground, on_screen, self.tray_background) {
             screenit_platform::window::yield_foreground();
         } else if !foreground && screenit_platform::window::main_position().is_some() {
@@ -1173,11 +1176,12 @@ impl eframe::App for UiApp {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
             ctx.request_repaint();
-            if self.overlay.is_some() {
-                screenit_platform::window::focus_titled("screenIt capture");
-            }
         }
         self.poll_ocr_jobs();
+        if self.model_dl {
+            self.poll_model_download(ctx);
+        }
+        self.flush_settings_draft(ctx, self.view != View::Settings || self.quit);
         self.run_pending(ctx);
         self.drive_scroll(ctx);
         if self.quit {
@@ -1519,7 +1523,7 @@ impl UiApp {
                                 egui::TextureOptions::LINEAR,
                             )
                         });
-                    self.thumbs.insert(id, tex);
+                    self.store_thumb(id, tex);
                 }
                 other => self
                     .video_editor

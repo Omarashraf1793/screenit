@@ -65,7 +65,10 @@ pub fn parse_release(body: &str) -> Result<Release, String> {
     }
     let tag = text(&v, "tag_name").ok_or("release has no tag")?;
     let version = Version::parse(tag).ok_or_else(|| format!("unusable release tag `{tag}`"))?;
-    let page_url = text(&v, "html_url").unwrap_or_default().to_string();
+    let page_url = text(&v, "html_url")
+        .filter(|u| u.starts_with(ASSET_PREFIX))
+        .unwrap_or_default()
+        .to_string();
     let mut assets = Vec::new();
     for a in v
         .get("assets")

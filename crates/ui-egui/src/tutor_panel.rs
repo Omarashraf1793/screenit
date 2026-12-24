@@ -21,11 +21,13 @@ pub(crate) struct TutorUi {
     pub script_path: String,
     pub max_steps: u32,
     script: Option<Value>,
+    script_dirty: bool,
     status: Value,
     polled: Option<Instant>,
     answer: String,
     was_running: bool,
     shown_question: String,
+    bar_excluded: bool,
     /// When the last job ended, so the bar can stay up long enough to be read.
     finished_at: Option<Instant>,
 }
@@ -45,11 +47,13 @@ impl Default for TutorUi {
             script_path: String::new(),
             max_steps: 20,
             script: None,
+            script_dirty: false,
             status: json!({}),
             polled: None,
             answer: String::new(),
             was_running: false,
             shown_question: String::new(),
+            bar_excluded: false,
             finished_at: None,
         }
     }
@@ -138,8 +142,18 @@ fn event_line(e: &Value) -> String {
     }
 }
 
+fn is_tutor_status(s: &Value) -> bool {
+    s["kind"].as_str() == Some("tutor")
+}
+
 impl UiApp {
     fn tutor_poll(&mut self, ctx: &egui::Context, force: bool) {
+        let active = self.view == crate::View::Tutorial
+            || self.tutor_ui.was_running
+            || self.tutor_ui.finished_at.is_some();
+        if !force && !active {
+            return;
+        }
         let due = force
             || self
                 .tutor_ui
@@ -152,12 +166,15 @@ impl UiApp {
         if let Ok(s) = self.session.dispatch("tutor.status", &json!({})) {
             self.tutor_ui.status = s;
         }
-        self.tutor_ui.script = if self.tutor_ui.status["title"].is_null() {
-            None
-        } else {
-            self.session.dispatch("tutor.script.get", &json!({})).ok()
-        };
-        if self.tutor_ui.status["running"] == true {
+        let editing_script = self.tutor_ui.script_dirty || ctx.wants_keyboard_input();
+        if !editing_script {
+            self.tutor_ui.script = if self.tutor_ui.status["title"].is_null() {
+                None
+            } else {
+                self.session.dispatch("tutor.script.get", &json!({})).ok()
+            };
+        }
+        if self.tutor_ui.status["running"] == true && is_tutor_status(&self.tutor_ui.status) {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
@@ -166,15 +183,21 @@ impl UiApp {
     /// or when the model asks a question.
     pub(crate) fn drive_tutor_live(&mut self, ctx: &egui::Context) {
         self.tutor_poll(ctx, false);
-        let running = self.tutor_ui.status["running"] == true;
-        let question = self.tutor_ui.status["question"]
-            .as_str()
-            .unwrap_or("")
-            .to_string();
-        if self.tutor_ui.was_running && !running {
+        let is_tutor = is_tutor_status(&self.tutor_ui.status);
+        let running = is_tutor && self.tutor_ui.status["running"] == true;
+        let question = if is_tutor {
+            self.tutor_ui.status["question"]
+                .as_str()
+                .unwrap_or("")
+                .to_string()
+        } else {
+            String::new()
+        };
+        if self.tutor_ui.was_running && !running && is_tutor {
             if let Some(p) = self.tutor_ui.status["result"]["script"].as_str() {
                 self.tutor_ui.script_path = p.to_string();
             }
+            self.tutor_ui.script_dirty = false;
             self.tutor_ui.finished_at = Some(Instant::now());
             self.restore_window(ctx);
         } else if running && !question.is_empty() && question != self.tutor_ui.shown_question {
@@ -192,6 +215,8 @@ impl UiApp {
         if running || linger {
             self.tutor_float(ctx, running);
             ctx.request_repaint_after(Duration::from_millis(200));
+        } else {
+            self.tutor_ui.bar_excluded = false;
         }
     }
 
@@ -220,7 +245,10 @@ impl UiApp {
                     });
             },
         );
-        let _ = screenit_platform::window::exclude_from_capture("screenIt tutorial");
+        if !self.tutor_ui.bar_excluded {
+            self.tutor_ui.bar_excluded =
+                screenit_platform::window::exclude_from_capture("screenIt tutorial");
+        }
         if stop {
             self.run("tutor.abort", json!({}));
         }
@@ -234,6 +262,8 @@ impl UiApp {
             .and_then(|s| s["title"].as_str())
             .unwrap_or("tutorial")
             .to_string();
+        let is_answer = matches!(act, Act::Answer(_));
+        let clears_dirty = matches!(act, Act::Edit | Act::Load | Act::Plan);
         let (id, params) = match act {
             Act::Plan => {
                 let save = if u.script_path.trim().is_empty() {
@@ -251,7 +281,7 @@ impl UiApp {
                 ("tutor.explore", p)
             }
             Act::Answer(action) => {
-                let text = std::mem::take(&mut self.tutor_ui.answer);
+                let text = self.tutor_ui.answer.clone();
                 (
                     "tutor.answer",
                     json!({"action": action, "text": text.trim()}),
@@ -262,10 +292,15 @@ impl UiApp {
                 "tutor.perform",
                 json!({"output_dir": u.out_dir.trim(), "name": file_stem(&title)}),
             ),
-            Act::Produce => (
-                "tutor.produce",
-                json!({"output": format!("{}\\{}.mp4", u.out_dir.trim().trim_end_matches('\\'), file_stem(&title))}),
-            ),
+            Act::Produce => {
+                let dir = u.out_dir.trim().trim_end_matches(['\\', '/']);
+                let out = if dir.is_empty() {
+                    format!("{}.mp4", file_stem(&title))
+                } else {
+                    format!("{dir}\\{}.mp4", file_stem(&title))
+                };
+                ("tutor.produce", json!({"output": out}))
+            }
             Act::Abort => ("tutor.abort", json!({})),
             Act::Save => ("tutor.save", json!({"path": u.script_path.trim()})),
             Act::Load => ("tutor.load", json!({"path": u.script_path.trim()})),
@@ -278,6 +313,12 @@ impl UiApp {
             },
         };
         if self.run(id, params).is_some() {
+            if is_answer {
+                self.tutor_ui.answer.clear();
+            }
+            if clears_dirty {
+                self.tutor_ui.script_dirty = false;
+            }
             self.status = format!("{id}: ok");
         }
         self.tutor_poll(ctx, true);
@@ -285,7 +326,8 @@ impl UiApp {
 
     pub(crate) fn tutor_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.tutor_poll(ctx, false);
-        let running = self.tutor_ui.status["running"] == true;
+        let running =
+            is_tutor_status(&self.tutor_ui.status) && self.tutor_ui.status["running"] == true;
         let has_script = self.tutor_ui.script.is_some();
         let mut act: Option<Act> = None;
         egui::ScrollArea::vertical()
@@ -429,6 +471,9 @@ impl UiApp {
 
     /// The model's open question, with a box for the reply.
     fn tutor_question(&mut self, ui: &mut egui::Ui) -> Option<Act> {
+        if !is_tutor_status(&self.tutor_ui.status) {
+            return None;
+        }
         let q = self.tutor_ui.status["question"].as_str()?.to_string();
         let mut act = None;
         egui::Frame::new()
@@ -474,6 +519,9 @@ impl UiApp {
 
     fn tutor_status_lines(&self, ui: &mut egui::Ui) {
         let s = &self.tutor_ui.status;
+        if !is_tutor_status(s) {
+            return;
+        }
         let secs = (s["elapsed_ms"].as_u64().unwrap_or(0) / 1000).to_string();
         let running = s["running"] == true;
         let failed = s["error"].as_str();
@@ -513,10 +561,12 @@ impl UiApp {
                     let bar = if total == 0 {
                         egui::ProgressBar::new(0.0).animate(true)
                     } else {
-                        egui::ProgressBar::new(done as f32 / total as f32).text(tf(
-                            "tutor.progress",
-                            &[("done", &done.to_string()), ("total", &total.to_string())],
-                        ))
+                        egui::ProgressBar::new((done as f32 / total as f32).clamp(0.0, 1.0)).text(
+                            tf(
+                                "tutor.progress",
+                                &[("done", &done.to_string()), ("total", &total.to_string())],
+                            ),
+                        )
                     };
                     ui.add(bar.desired_height(8.0));
                 } else if let Some(e) = failed {
@@ -637,6 +687,7 @@ impl UiApp {
                         );
                         if r.changed() {
                             st["narration"] = json!(text);
+                            self.tutor_ui.script_dirty = true;
                         }
                         if r.lost_focus() {
                             edited = true;

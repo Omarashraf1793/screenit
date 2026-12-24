@@ -220,6 +220,11 @@ impl UiApp {
                 Ok(v) if keep => {
                     let res = &v["result"];
                     let path = res["path"].as_str().unwrap_or_default().to_string();
+                    if path.is_empty() {
+                        self.status = "Recording returned no output path.".into();
+                        self.restore_window(ctx);
+                        return;
+                    }
                     let ms = res["duration_ms"].as_u64().unwrap_or(0);
                     let audio = if res["has_audio"].as_bool() == Some(true) {
                         " with audio"
@@ -238,6 +243,7 @@ impl UiApp {
                 }
                 Ok(_) => {
                     if let Some(p) = staged_path {
+                        let _ = std::fs::remove_file(format!("{p}.events.json"));
                         let _ = std::fs::remove_file(p);
                     }
                 }
@@ -245,6 +251,7 @@ impl UiApp {
             }
         } else {
             if let Some(p) = staged_path {
+                let _ = std::fs::remove_file(format!("{p}.events.json"));
                 let _ = std::fs::remove_file(p);
             }
             self.status = "Recording cancelled".into();
@@ -378,6 +385,8 @@ impl UiApp {
         }
         let every = if r.drag.is_some() {
             16
+        } else if r.countdown_end.is_some() && !r.waiting {
+            50
         } else if r.opts.webcam {
             66
         } else {
@@ -403,8 +412,10 @@ impl UiApp {
             }
             Action::DragStart => {
                 if let Some(r) = &mut self.recording {
-                    r.bar_user = true;
                     r.drag = screenit_platform::window::cursor_pos().zip(r.bar_pos);
+                    if r.drag.is_some() {
+                        r.bar_user = true;
+                    }
                 }
             }
             Action::DragEnd => {

@@ -6,21 +6,19 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 const MAX_BYTES: u64 = 1024 * 1024;
 
-static FILE: OnceLock<PathBuf> = OnceLock::new();
+static FILE: OnceLock<Mutex<PathBuf>> = OnceLock::new();
 static LOGGER: Logger = Logger;
 
 pub fn init(data_dir: &Path, args: &[String]) {
     let dir = data_dir.join("logs");
     let path = dir.join("screenit.log");
     let _ = std::fs::create_dir_all(&dir);
-    if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_BYTES) {
-        let _ = std::fs::rename(&path, dir.join("screenit.old.log"));
-    }
-    let _ = FILE.set(path);
+    rotate_if_large(&path);
+    let _ = FILE.set(Mutex::new(path));
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let trace = std::backtrace::Backtrace::force_capture();
@@ -40,6 +38,14 @@ pub fn init(data_dir: &Path, args: &[String]) {
     }
 }
 
+fn rotate_if_large(path: &Path) {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_BYTES)
+        && let Some(dir) = path.parent()
+    {
+        let _ = std::fs::rename(path, dir.join("screenit.old.log"));
+    }
+}
+
 fn verbosity(args: &[String], env: Option<&str>) -> Option<log::LevelFilter> {
     let env = env.map(str::trim).filter(|v| !v.is_empty() && *v != "0");
     let debug = env.is_some_and(|v| v.eq_ignore_ascii_case("debug"))
@@ -55,21 +61,25 @@ fn verbosity(args: &[String], env: Option<&str>) -> Option<log::LevelFilter> {
 
 /// Append one line, whether or not verbose logging is on.
 pub fn write(level: &str, msg: &str) {
-    let Some(path) = FILE.get() else {
+    let Some(lock) = FILE.get() else {
         return;
     };
+    let Ok(path) = lock.lock() else {
+        return;
+    };
+    rotate_if_large(&path);
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(path)
+        .open(&*path)
     {
         let _ = writeln!(f, "{now} [{level}] {msg}");
     }
 }
 
-pub fn path() -> Option<&'static Path> {
-    FILE.get().map(PathBuf::as_path)
+pub fn path() -> Option<PathBuf> {
+    FILE.get().and_then(|m| m.lock().ok().map(|p| p.clone()))
 }
 
 struct Logger;

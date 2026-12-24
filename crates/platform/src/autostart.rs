@@ -3,10 +3,11 @@
 
 #![allow(unsafe_code)]
 
-use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
-    RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_EXPAND_SZ,
+    REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW,
 };
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -71,17 +72,24 @@ pub fn enable_as(name: &str, command: &str) -> bool {
     rc == ERROR_SUCCESS
 }
 
-/// Remove the Run value `name`; true when it is gone afterwards.
+/// Remove the Run value `name`; true only when it is deleted or already absent.
 pub fn disable_as(name: &str) -> bool {
-    let Some(h) = open(true) else {
+    let key = wide(RUN_KEY);
+    let mut h: HKEY = std::ptr::null_mut();
+    // SAFETY: `key` is NUL-terminated and outlives the call; `h` is a valid out-pointer.
+    let rc = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, key.as_ptr(), 0, KEY_SET_VALUE, &mut h) };
+    if rc == ERROR_FILE_NOT_FOUND {
         return true;
-    };
+    }
+    if rc != ERROR_SUCCESS {
+        return false;
+    }
     let n = wide(name);
     // SAFETY: `n` is NUL-terminated; `h` is an open key.
     let rc = unsafe { RegDeleteValueW(h, n.as_ptr()) };
     // SAFETY: `h` is an open key.
     unsafe { RegCloseKey(h) };
-    rc == ERROR_SUCCESS || !is_enabled_as(name)
+    rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND
 }
 
 /// The stored command line for `name`, if any.
@@ -89,18 +97,23 @@ pub fn query_as(name: &str) -> Option<String> {
     let h = open(false)?;
     let n = wide(name);
     let mut size = 0u32;
-    // SAFETY: size query only; null data pointer is allowed.
+    let mut kind = 0u32;
+    // SAFETY: size/type query only; null data pointer is allowed.
     let rc = unsafe {
         RegQueryValueExW(
             h,
             n.as_ptr(),
             std::ptr::null(),
-            std::ptr::null_mut(),
+            &mut kind,
             std::ptr::null_mut(),
             &mut size,
         )
     };
-    if rc != ERROR_SUCCESS || size == 0 || size > 65_536 {
+    if rc != ERROR_SUCCESS
+        || (kind != REG_SZ && kind != REG_EXPAND_SZ)
+        || size == 0
+        || size > 65_536
+    {
         // SAFETY: `h` is an open key.
         unsafe { RegCloseKey(h) };
         return None;
@@ -112,14 +125,14 @@ pub fn query_as(name: &str) -> Option<String> {
             h,
             n.as_ptr(),
             std::ptr::null(),
-            std::ptr::null_mut(),
+            &mut kind,
             buf.as_mut_ptr().cast(),
             &mut size,
         )
     };
     // SAFETY: `h` is an open key.
     unsafe { RegCloseKey(h) };
-    if rc != ERROR_SUCCESS {
+    if rc != ERROR_SUCCESS || (kind != REG_SZ && kind != REG_EXPAND_SZ) {
         return None;
     }
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
@@ -161,7 +174,14 @@ mod tests {
 
     #[test]
     fn run_key_round_trip() {
+        struct Guard(String);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = disable_as(&self.0);
+            }
+        }
         let name = format!("screenIt.test.{}", std::process::id());
+        let _guard = Guard(name.clone());
         assert!(!is_enabled_as(&name));
         let cmd = command_line(
             std::path::Path::new("C:\\Apps\\screenIt\\screenit.exe"),
