@@ -61,7 +61,7 @@ impl Drop for TempFile {
 
 /// One finished phrase pulled out of a recognition event.
 fn phrase_of(ev: &SPEVENT) -> Option<(String, u64, u64)> {
-    const SPET_LPARAM_IS_OBJECT: i32 = 3;
+    const SPET_LPARAM_IS_OBJECT: i32 = 2;
     let lparam_type = (ev._bitfield >> 16) & 0x7;
     if lparam_type != SPET_LPARAM_IS_OBJECT || ev.lParam.0 == 0 {
         return None;
