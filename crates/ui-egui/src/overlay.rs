@@ -262,12 +262,14 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
         } else {
             sr.min + egui::vec2(6.0, 6.0)
         };
-        at.x = at
-            .x
-            .clamp(full.min.x + 4.0, (full.max.x - pill_sz.x - 4.0).max(full.min.x + 4.0));
-        at.y = at
-            .y
-            .clamp(full.min.y + 4.0, (full.max.y - pill_sz.y - 4.0).max(full.min.y + 4.0));
+        at.x = at.x.clamp(
+            full.min.x + 4.0,
+            (full.max.x - pill_sz.x - 4.0).max(full.min.x + 4.0),
+        );
+        at.y = at.y.clamp(
+            full.min.y + 4.0,
+            (full.max.y - pill_sz.y - 4.0).max(full.min.y + 4.0),
+        );
         let pill = Rect::from_min_size(at, pill_sz);
         painter.rect_filled(pill, 6.0, Color32::from_rgba_unmultiplied(38, 38, 38, 240));
         painter.galley(pill.min + egui::vec2(8.0, 4.0), g, Color32::WHITE);

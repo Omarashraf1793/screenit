@@ -210,9 +210,10 @@ fn read_frame(reader: &IMFSourceReader) -> Result<Option<Raster>, RecordError> {
         let mut short = false;
         for y in 0..h as usize {
             let sy = if bottom_up { h as usize - 1 - y } else { y };
-            let line = sy
-                .checked_mul(row)
-                .and_then(|off| off.checked_add(row_bytes).and_then(|end| data.get(off..end)));
+            let line = sy.checked_mul(row).and_then(|off| {
+                off.checked_add(row_bytes)
+                    .and_then(|end| data.get(off..end))
+            });
             let Some(line) = line else {
                 short = true;
                 break;

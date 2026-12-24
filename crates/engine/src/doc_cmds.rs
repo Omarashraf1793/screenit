@@ -31,9 +31,7 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
     let mut doc = if screenit_format::is_project(path) {
         screenit_format::load(path).map_err(CommandError::failed)?
     } else {
-        let len = std::fs::metadata(path)
-            .map_err(CommandError::failed)?
-            .len();
+        let len = std::fs::metadata(path).map_err(CommandError::failed)?.len();
         if len > MAX_IMAGE_BYTES {
             return Err(CommandError::Failed("image file is too large".into()));
         }

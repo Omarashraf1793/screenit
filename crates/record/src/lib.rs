@@ -802,7 +802,10 @@ impl EditList {
         for s in &self.segments {
             let next = pos.saturating_add(s.len());
             if out_ms < next {
-                return Some((s.clip, s.start_ms.saturating_add(out_ms.saturating_sub(pos))));
+                return Some((
+                    s.clip,
+                    s.start_ms.saturating_add(out_ms.saturating_sub(pos)),
+                ));
             }
             pos = next;
         }

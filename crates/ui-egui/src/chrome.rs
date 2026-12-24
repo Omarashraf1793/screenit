@@ -1181,7 +1181,12 @@ impl UiApp {
                     _ => None,
                 })
                 .collect();
-            (keys, i.modifiers.command, i.modifiers.shift, i.modifiers.alt)
+            (
+                keys,
+                i.modifiers.command,
+                i.modifiers.shift,
+                i.modifiers.alt,
+            )
         });
         for k in keys {
             if ctrl {

@@ -925,7 +925,8 @@ impl VideoReader for MfVideoReader {
                 }
             }
             let Some(sample) = last else {
-                if hit_eof && let Ok(mut cache) = self.cache.lock()
+                if hit_eof
+                    && let Ok(mut cache) = self.cache.lock()
                     && let Some(c) = cache.as_mut()
                     && c.path == path
                 {

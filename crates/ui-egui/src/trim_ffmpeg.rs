@@ -271,7 +271,11 @@ pub(crate) fn default_trimmed_path(src: &Path) -> PathBuf {
             return cand;
         }
     }
-    dir.join(format!("{stamp}_{}_{}.mp4", std::process::id(), unique_stamp()))
+    dir.join(format!(
+        "{stamp}_{}_{}.mp4",
+        std::process::id(),
+        unique_stamp()
+    ))
 }
 
 pub(crate) fn is_same_file(a: &Path, b: &Path) -> bool {
@@ -709,7 +713,12 @@ fn run_fast_copy(
             .args(["-c", "copy", "-avoid_negative_ts", "make_zero"])
             .arg(&seg_path);
         let (stx, _srx) = mpsc::channel();
-        run_with_progress(cmd, seg.end_ms.saturating_sub(seg.start_ms).max(1), cancel, &stx)?;
+        run_with_progress(
+            cmd,
+            seg.end_ms.saturating_sub(seg.start_ms).max(1),
+            cancel,
+            &stx,
+        )?;
         list_text.push_str(&format!("file '{seg_name}'\n"));
         let _ = tx.send(ExportUpdate::Progress((i + 1) as f32 / total_steps));
     }

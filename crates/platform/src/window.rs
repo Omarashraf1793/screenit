@@ -270,10 +270,7 @@ pub fn point_in_rect(x: i32, y: i32, vx: i32, vy: i32, vw: i32, vh: i32) -> bool
     if vw <= 0 || vh <= 0 {
         return false;
     }
-    x >= vx
-        && y >= vy
-        && x < vx.saturating_add(vw)
-        && y < vy.saturating_add(vh)
+    x >= vx && y >= vy && x < vx.saturating_add(vw) && y < vy.saturating_add(vh)
 }
 
 /// True when physical pixel `(x, y)` lies on any connected monitor. Unlike a fixed `-30_000`
@@ -900,7 +897,9 @@ mod tests {
         assert!(super::point_in_rect(0, 0, 0, 0, 1920, 1080));
         // Secondary monitor to the left at (-1920, 0).
         assert!(super::point_in_rect(-100, 50, -1920, 0, 3840, 1080));
-        assert!(!super::point_in_rect(-21_333, -21_333, -1920, 0, 3840, 1080));
+        assert!(!super::point_in_rect(
+            -21_333, -21_333, -1920, 0, 3840, 1080
+        ));
         assert!(!super::point_in_rect(0, 0, 0, 0, 0, 1080));
     }
 }

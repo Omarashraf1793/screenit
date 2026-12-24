@@ -848,11 +848,7 @@ fn apply_timeline_drag(ed: &mut VideoEditor, m: u64) {
     }
 }
 
-fn draw_snagit_timeline(
-    ui: &mut egui::Ui,
-    ed: &mut VideoEditor,
-    blocked: bool,
-) -> TimelineOutcome {
+fn draw_snagit_timeline(ui: &mut egui::Ui, ed: &mut VideoEditor, blocked: bool) -> TimelineOutcome {
     let width = ui.available_width().max(180.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TIMELINE_H + 28.0), Sense::hover());
     // Constant explicit Id so the timeline widget never resets identity mid-drag.
@@ -895,8 +891,7 @@ fn draw_snagit_timeline(
     let hovered_cut = paint_cut_seams(p, track, ed, kept_len, hover);
     // Apply pointer input before painting handles/playhead so the slider tracks the cursor on
     // the exact same frame with zero one-frame lag.
-    let (out, tip) =
-        apply_timeline_input(&resp, ed, kept_len, track, hover, hovered_cut, blocked);
+    let (out, tip) = apply_timeline_input(&resp, ed, kept_len, track, hover, hovered_cut, blocked);
     paint_handles(p, track, ed, kept_len, hover);
     if let Some(text) = tip {
         resp.on_hover_text(text);

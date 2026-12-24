@@ -66,14 +66,13 @@ unsafe extern "system" fn monitor_cb(m: HMONITOR, _: HDC, _: *mut RECT, data: LP
     if unsafe { GetMonitorInfoW(m, &mut mi as *mut MONITORINFOEXW as *mut _) } != 0 {
         let (mut dx, mut dy) = (0u32, 0u32);
         // SAFETY: `m` is a valid monitor handle from EnumDisplayMonitors; outputs are writable.
-        let dpi = if unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) } == 0
-            && dx > 0
-        {
-            dx
-        } else {
-            // SAFETY: no arguments.
-            unsafe { GetDpiForSystem() }
-        };
+        let dpi =
+            if unsafe { GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy) } == 0 && dx > 0 {
+                dx
+            } else {
+                // SAFETY: no arguments.
+                unsafe { GetDpiForSystem() }
+            };
         out.push(MonitorInfo {
             id: out.len() as u32,
             name: from_wide(&mi.szDevice),

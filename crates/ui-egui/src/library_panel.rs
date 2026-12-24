@@ -320,10 +320,11 @@ impl UiApp {
             .and_then(|v| v.get("entries").cloned())
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
-        if let Some(e) = entries
-            .iter()
-            .find(|e| e["path"].as_str().is_some_and(|p| same_path_str(p, &target)))
-        {
+        if let Some(e) = entries.iter().find(|e| {
+            e["path"]
+                .as_str()
+                .is_some_and(|p| same_path_str(p, &target))
+        }) {
             let id = e["id"].as_u64().unwrap_or(0);
             let title = e["title"].as_str().unwrap_or("capture").to_string();
             if id != 0 {

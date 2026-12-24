@@ -1518,7 +1518,9 @@ mod tests {
         assert_eq!(h.vk, u32::from(b'S'));
         assert_eq!(parse_hotkey("PrintScreen").unwrap().vk, 0x2C);
         assert_eq!(parse_hotkey("alt+f9").unwrap().vk, 0x78);
-        for bad in ["", "Ctrl+", "Hyper+X", "S", "Shift+A", "F99", "Ctrl+é", "+++"] {
+        for bad in [
+            "", "Ctrl+", "Hyper+X", "S", "Shift+A", "F99", "Ctrl+é", "+++",
+        ] {
             assert!(parse_hotkey(bad).is_err(), "{bad}");
         }
         let mut a = Preset::new("a", Selection::LastRegion);
