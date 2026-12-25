@@ -443,6 +443,9 @@ impl UiApp {
         if changed && self.view == View::Editor && self.video_editor.is_open() {
             self.video_editor.stop_audio(&mut self.session);
         }
+        if changed && view != View::Editor && self.status.starts_with("Drag green/red handle") {
+            self.status = screenit_i18n::t("status.ready");
+        }
         self.view = view;
         if changed {
             self.size_for_new_view(view, was_grow);

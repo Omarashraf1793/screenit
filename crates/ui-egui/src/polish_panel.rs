@@ -218,9 +218,15 @@ impl UiApp {
         .id_salt("polish_collapse")
         .default_open(self.polish.running)
         .show(ui, |ui| {
-            let (c, tr) = self.polish_body(ui, &path, has_log, idle);
-            create = c;
-            transcribe = tr;
+            egui::ScrollArea::vertical()
+                .id_salt("polish_scroll")
+                .max_height(128.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    let (c, tr) = self.polish_body(ui, &path, has_log, idle);
+                    create = c;
+                    transcribe = tr;
+                });
         });
 
         if transcribe
@@ -275,7 +281,7 @@ impl UiApp {
             };
         });
 
-        // Picture
+        // Picture (split into two clean rows so sliders never collapse on narrow/HiDPI screens)
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             label(ui, "Picture", "Effects drawn from your clicks and typing");
@@ -290,6 +296,14 @@ impl UiApp {
                     .on_hover_text("Play long typing runs at 3x");
                 ui.checkbox(&mut p.badges, "Shortcut badges")
                     .on_hover_text("Show keyboard shortcuts such as Ctrl+S on screen");
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.spacing_mut().slider_width = 96.0;
+            ui.add_space(84.0);
+            let p = &mut self.polish;
+            ui.add_enabled_ui(has_log && idle, |ui| {
                 egui::ComboBox::from_id_salt("polish_aspect")
                     .selected_text(ASPECTS[p.aspect.min(ASPECTS.len() - 1)].1)
                     .show_ui(ui, |ui| {

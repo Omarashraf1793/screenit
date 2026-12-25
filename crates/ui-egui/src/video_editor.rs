@@ -850,7 +850,7 @@ fn apply_timeline_drag(ed: &mut VideoEditor, m: u64) {
 
 fn draw_snagit_timeline(ui: &mut egui::Ui, ed: &mut VideoEditor, blocked: bool) -> TimelineOutcome {
     let width = ui.available_width().max(180.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TIMELINE_H + 28.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, TIMELINE_H + 36.0), Sense::hover());
     // Constant explicit Id so the timeline widget never resets identity mid-drag.
     let resp = ui.interact(
         rect,
@@ -858,7 +858,7 @@ fn draw_snagit_timeline(ui: &mut egui::Ui, ed: &mut VideoEditor, blocked: bool) 
         Sense::click_and_drag(),
     );
     let track = Rect::from_min_max(
-        Pos2::new(rect.min.x + HANDLE_W + 2.0, rect.min.y + 22.0),
+        Pos2::new(rect.min.x + HANDLE_W + 2.0, rect.min.y + 30.0),
         Pos2::new(rect.max.x - HANDLE_W - 2.0, rect.max.y - 6.0),
     );
     let kept_len = kept_duration_ms(&ed.cuts, ed.duration_ms).max(1);

@@ -240,7 +240,7 @@ impl UiApp {
                     let max_w = ui.available_width().min(820.0);
                     ui.vertical_centered(|ui| {
                         ui.set_max_width(max_w);
-                        theme::card_frame(22).show(ui, |ui| {
+                        theme::card_frame(18).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.with_layout(crate::column_layout(), |ui| match tab {
                                 Tab::General => self.general_form(ui, &mut s),
@@ -251,6 +251,7 @@ impl UiApp {
                                 Tab::Updates => self.updates_form(ui, &mut s),
                             });
                         });
+                        ui.add_space(12.0);
                     });
                 });
             });
@@ -594,7 +595,7 @@ impl UiApp {
 
     fn speech_form(&mut self, ui: &mut egui::Ui, s: &mut Settings) {
         self.transcription_form(ui, s);
-        ui.add_space(12.0);
+        ui.add_space(6.0);
         let sp = &mut s.speech;
         ui.label(egui::RichText::new("Speech servers").strong());
         ui.label(
@@ -605,7 +606,7 @@ impl UiApp {
             .size(11.5)
             .color(MUTED),
         );
-        ui.add_space(6.0);
+        ui.add_space(4.0);
         let field = |ui: &mut egui::Ui, label: &str, v: &mut String, hint: &str| {
             row(ui, label, |ui| {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -621,7 +622,7 @@ impl UiApp {
             ui,
             "Speech-to-text URL",
             &mut sp.stt_url,
-            "empty or windows = Windows recognizer (basic); or http://localhost:8000/v1",
+            "empty = Windows recognizer, or http://localhost:8000/v1",
         );
         field(
             ui,
