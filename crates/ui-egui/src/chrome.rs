@@ -518,17 +518,11 @@ impl UiApp {
 
     fn top_bar_image_outputs(&mut self, ui: &mut egui::Ui) {
         let has_doc = self.session.doc.is_some();
-        if theme::pill_enabled(ui, Icon::Export, &t("top.export_png"), true, has_doc)
+        if theme::pill_enabled(ui, Icon::Save, &t("top.save"), true, has_doc)
             .on_hover_text(t("top.export.tip"))
             .clicked()
         {
             self.export_image();
-        }
-        if theme::pill_enabled(ui, Icon::Save, &t("top.save"), false, has_doc)
-            .on_hover_text(t("top.save.tip"))
-            .clicked()
-        {
-            self.save_scit();
         }
         if theme::pill_enabled(ui, Icon::Copy, &t("top.copy"), false, has_doc)
             .on_hover_text("Ctrl+C")
@@ -538,7 +532,7 @@ impl UiApp {
         }
     }
 
-    /// Formats the Export dialog can write. The engine picks the encoder from the extension.
+    /// Formats the Save dialog can write. The engine picks the encoder from the extension.
     const EXPORT_FILTERS: &[(&str, &str)] = &[
         ("PNG", "*.png"),
         ("JPEG", "*.jpg;*.jpeg"),
@@ -549,20 +543,9 @@ impl UiApp {
         ("WebP", "*.webp"),
     ];
 
-    pub(crate) fn save_scit(&mut self) {
-        let name = default_filename(screenit_format::EXT);
-        if let Some(path) =
-            self.ask_save_path("Save capture", &name, &[("screenIt capture", "*.scit")])
-            && self.run("doc.save", json!({"path": path})).is_some()
-        {
-            self.saved_to("Capture", &path);
-        }
-    }
-
     pub(crate) fn export_image(&mut self) {
         let name = default_filename("png");
-        let Some(path) = self.ask_save_path(&t("top.export_png"), &name, Self::EXPORT_FILTERS)
-        else {
+        let Some(path) = self.ask_save_path(&t("top.save"), &name, Self::EXPORT_FILTERS) else {
             return;
         };
         if self.run("doc.export", json!({"path": path})).is_some() {
@@ -1193,14 +1176,9 @@ impl UiApp {
                         self.run("edit.redo", json!({}));
                         self.sel_synced = None;
                     }
-                    egui::Key::S if shift => {
-                        if self.session.doc.is_some() {
-                            self.export_image();
-                        }
-                    }
                     egui::Key::S => {
                         if self.session.doc.is_some() {
-                            self.save_scit();
+                            self.export_image();
                         }
                     }
                     egui::Key::Num0 => self.fit = true,
