@@ -1087,7 +1087,8 @@ fn frame_size_fmt(reader: &IMFSourceReader, fmt: PixelFmt) -> Result<(u32, u32, 
 fn yuv_spec(reader: &IMFSourceReader, height: u32) -> YuvSpec {
     // SAFETY: optional attribute reads on a valid media type.
     unsafe {
-        let Ok(mt) = reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32) else {
+        let Ok(mt) = reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)
+        else {
             return YuvSpec {
                 bt709: height >= 720,
                 full_range: false,
