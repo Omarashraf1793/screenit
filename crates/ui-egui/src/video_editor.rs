@@ -247,7 +247,10 @@ impl VideoEditor {
         ctx: &egui::Context,
     ) {
         match msg {
-            WorkerMsg::Probe { job_id, duration_ms } if job_id == self.job_id => {
+            WorkerMsg::Probe {
+                job_id,
+                duration_ms,
+            } if job_id == self.job_id => {
                 if duration_ms > 1 || self.duration_ms <= 1 {
                     self.duration_ms = duration_ms.max(1);
                 }

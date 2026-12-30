@@ -68,7 +68,10 @@ struct SharedState {
 }
 
 pub(crate) enum WorkerMsg {
-    Probe { job_id: u64, duration_ms: u64 },
+    Probe {
+        job_id: u64,
+        duration_ms: u64,
+    },
     Frame {
         job_id: u64,
         ms: u64,
