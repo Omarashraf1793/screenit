@@ -986,19 +986,18 @@ impl VideoReader for MfVideoReader {
         } as i64;
         let dur_ms = (dur_hns.max(0) / 10_000) as u64;
         let cap = (max_w >= 16).then_some(max_w);
+        let fast_keyframes = dur_ms > 5_000;
         let mut out = Vec::with_capacity(count);
-        let mut cur_ts: Option<i64> = None;
         let mut last_img: Option<Raster> = None;
         for i in 0..count {
             let ms = dur_ms.saturating_mul(i as u64) / (count as u64);
             let target = (ms.min(i64::MAX as u64 / 10_000) as i64).saturating_mul(10_000);
-            let need_seek = cur_ts.is_none_or(|at| target < at || target - at > 30_000_000);
             // SAFETY: seeks and reads samples from the dedicated filmstrip reader.
             let decoded = unsafe {
-                if need_seek && i > 0 {
+                if fast_keyframes && i > 0 {
                     let _ = reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(target));
                 }
-                let mut picked: Option<(IMFSample, i64)> = None;
+                let mut picked: Option<IMFSample> = None;
                 for _ in 0..8_000 {
                     let (mut flags, mut ts) = (0u32, 0i64);
                     let mut sample: Option<IMFSample> = None;
@@ -1021,21 +1020,22 @@ impl VideoReader for MfVideoReader {
                         break;
                     }
                     if let Some(s) = sample {
-                        picked = Some((s, ts));
-                        if ts >= target {
+                        picked = Some(s);
+                        // For clips > 5s, accept the first decoded frame after each direct seek
+                        // so 16 thumbnails decode ~16 frames instead of the entire video.
+                        if fast_keyframes || ts >= target {
                             break;
                         }
                     }
                 }
                 picked
             };
-            if let Some((sample, ts)) = decoded {
-                cur_ts = Some(ts);
-                if let Ok(r) = extract_sample_scaled(&reader, &sample, nw, nh, cap) {
-                    last_img = Some(r.clone());
-                    out.push((i, r));
-                    continue;
-                }
+            if let Some(sample) = decoded
+                && let Ok(r) = extract_sample_scaled(&reader, &sample, nw, nh, cap)
+            {
+                last_img = Some(r.clone());
+                out.push((i, r));
+                continue;
             }
             if let Some(prev) = &last_img {
                 out.push((i, prev.clone()));
