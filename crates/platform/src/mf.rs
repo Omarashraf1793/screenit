@@ -17,7 +17,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use windows::Win32::Media::MediaFoundation::{
-    IMF2DBuffer2, IMFAttributes, IMFMediaType, IMFSample, IMFSinkWriter, IMFSourceReader,
+    CODECAPI_AVEncCommonQuality, CODECAPI_AVEncCommonRateControlMode,
+    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize, ICodecAPI, IMF2DBuffer2,
+    IMFAttributes, IMFMediaType, IMFSample, IMFSinkWriter, IMFSourceReader,
     MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
     MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE,
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
@@ -29,15 +31,17 @@ use windows::Win32::Media::MediaFoundation::{
     MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL,
     MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video, MFSTARTUP_FULL, MFStartup,
     MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_RGB32, MFVideoInterlace_Progressive,
+    eAVEncCommonRateControlMode_Quality,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_UI4};
 use windows::core::{GUID, Interface, PCWSTR};
 
 fn err<E: std::fmt::Display>(e: E) -> RecordError {
     RecordError::Platform(e.to_string())
 }
 
-fn wide(p: &Path) -> Vec<u16> {
+pub(crate) fn wide(p: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     p.as_os_str()
         .encode_wide()
@@ -159,14 +163,21 @@ fn add_audio_stream(writer: &IMFSinkWriter) -> Result<u32, RecordError> {
         input
             .SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, RATE * block)
             .map_err(err)?;
-        writer
-            .SetInputMediaType(stream, &input, None)
-            .map_err(err)?;
+        let enc_attrs = encoder_params(cfg.fps, cfg.codec);
+        if writer
+            .SetInputMediaType(stream, &input, enc_attrs.as_ref())
+            .is_err()
+        {
+            writer
+                .SetInputMediaType(stream, &input, None)
+                .map_err(err)?;
+        }
+        tune_writer_codec(&writer, stream, cfg.fps, cfg.codec);
         Ok(stream)
     }
 }
 
-fn make_audio_sample(c: &AudioChunk) -> Result<IMFSample, RecordError> {
+pub(crate) fn make_audio_sample(c: &AudioChunk) -> Result<IMFSample, RecordError> {
     let len = c
         .pcm
         .len()
@@ -254,17 +265,72 @@ impl Audio {
 /// `eAVEncH264VProfile_High`.
 const H264_PROFILE_HIGH: u32 = 100;
 
-/// Average bitrate tuned for screen recordings: 0.04 bits per pixel per frame (H.265 needs
-/// about 60% of that), clamped to 0.4..=40 Mbit/s (~2.5 Mbps for 1080p30 H.264, crisp text
-/// without bloated multi-hundred-MB files).
+/// Fallback average bitrate tuned for screen recordings: ~0.031 bits per pixel per frame
+/// (H.265 uses 55% of that), clamped to 0.35..=32 Mbit/s (~1.9 Mbps at 1080p30 H.264). Primary
+/// rate control uses `eAVEncCommonRateControlMode_Quality` so static desktop frames take almost
+/// no bits while keeping text razor sharp.
 fn bitrate_for(w: u32, h: u32, fps: u32, codec: Codec) -> u32 {
-    let bits = u64::from(w) * u64::from(h) * u64::from(fps) / 25;
+    let bits = u64::from(w) * u64::from(h) * u64::from(fps) / 32;
     let bits = if codec == Codec::H265 {
-        bits * 3 / 5
+        bits * 11 / 20
     } else {
         bits
     };
-    bits.clamp(400_000, 40_000_000) as u32
+    bits.clamp(350_000, 32_000_000) as u32
+}
+
+fn variant_u32(v: u32) -> VARIANT {
+    VARIANT {
+        Anonymous: VARIANT_0 {
+            Anonymous: std::mem::ManuallyDrop::new(VARIANT_0_0 {
+                vt: VT_UI4,
+                wReserved1: 0,
+                wReserved2: 0,
+                wReserved3: 0,
+                Anonymous: VARIANT_0_0_0 { ulVal: v },
+            }),
+        },
+    }
+}
+
+/// Quality-based VBR settings with a 2-second GOP and B-frames for sharp, compact screen video.
+fn encoder_params(fps: u32, codec: Codec) -> Option<IMFAttributes> {
+    let quality = if codec == Codec::H265 { 74u32 } else { 76u32 };
+    let gop = (fps.saturating_mul(2)).clamp(30, 120);
+    // SAFETY: creates and populates a fresh MF attribute store with u32 codec settings.
+    unsafe {
+        let mut attrs: Option<IMFAttributes> = None;
+        MFCreateAttributes(&mut attrs, 4).ok()?;
+        let attrs = attrs?;
+        let _ = attrs.SetUINT32(
+            &CODECAPI_AVEncCommonRateControlMode,
+            eAVEncCommonRateControlMode_Quality.0 as u32,
+        );
+        let _ = attrs.SetUINT32(&CODECAPI_AVEncCommonQuality, quality);
+        let _ = attrs.SetUINT32(&CODECAPI_AVEncMPVGOPSize, gop);
+        let _ = attrs.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 2);
+        Some(attrs)
+    }
+}
+
+/// Best-effort `ICodecAPI` tuning on the live encoder MFT behind `writer`.
+fn tune_writer_codec(writer: &IMFSinkWriter, stream: u32, fps: u32, codec: Codec) {
+    let quality = if codec == Codec::H265 { 74u32 } else { 76u32 };
+    let gop = (fps.saturating_mul(2)).clamp(30, 120);
+    // SAFETY: queries optional ICodecAPI service on the configured video stream.
+    unsafe {
+        let Ok(api) = writer.GetServiceForStream::<ICodecAPI>(stream, &GUID::zeroed()) else {
+            return;
+        };
+        let mode = variant_u32(eAVEncCommonRateControlMode_Quality.0 as u32);
+        let q = variant_u32(quality);
+        let g = variant_u32(gop);
+        let b = variant_u32(2);
+        let _ = api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &mode);
+        let _ = api.SetValue(&CODECAPI_AVEncCommonQuality, &q);
+        let _ = api.SetValue(&CODECAPI_AVEncMPVGOPSize, &g);
+        let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &b);
+    }
 }
 
 /// Smallest H.264 level (`eAVEncH264VLevel*`, level × 10) that covers the frame size and the
@@ -289,7 +355,7 @@ fn h264_level(w: u32, h: u32, fps: u32) -> u32 {
 
 /// Try a hardware encoder first (NVENC/QSV/AMF) at every resolution for lower CPU usage and
 /// smaller/faster output; fall back cleanly to software if hardware init fails.
-fn open_writer(
+pub(crate) fn open_writer(
     cfg: &RecordConfig,
     w: u32,
     h: u32,
@@ -377,9 +443,16 @@ fn make_writer(
         input
             .SetUINT32(&MF_MT_DEFAULT_STRIDE, stride)
             .map_err(err)?;
-        writer
-            .SetInputMediaType(stream, &input, None)
-            .map_err(err)?;
+        let enc_attrs = encoder_params(cfg.fps, cfg.codec);
+        if writer
+            .SetInputMediaType(stream, &input, enc_attrs.as_ref())
+            .is_err()
+        {
+            writer
+                .SetInputMediaType(stream, &input, None)
+                .map_err(err)?;
+        }
+        tune_writer_codec(&writer, stream, cfg.fps, cfg.codec);
         let audio_stream = if audio {
             Some(add_audio_stream(&writer)?)
         } else {
@@ -417,26 +490,30 @@ fn scale_to_bgra(frame: &Raster, dst: &mut [u8], dw: usize, dh: usize) {
             .collect()
     };
     let (xs, ys) = (axis(dw, sw), axis(dh, sh));
+    let scale_band = |rows: &mut [u8], y_start: usize| {
+        for (ri, row) in rows.chunks_exact_mut(dw * 4).enumerate() {
+            let (y0, y1, wy) = ys[y_start + ri];
+            let (r0, r1) = (&src[y0 * sw * 4..], &src[y1 * sw * 4..]);
+            for (px, &(x0, x1, wx)) in row.chunks_exact_mut(4).zip(xs.iter()) {
+                let mix = |c: usize| {
+                    let top =
+                        u32::from(r0[x0 * 4 + c]) * (256 - wx) + u32::from(r0[x1 * 4 + c]) * wx;
+                    let bot =
+                        u32::from(r1[x0 * 4 + c]) * (256 - wx) + u32::from(r1[x1 * 4 + c]) * wx;
+                    ((top * (256 - wy) + bot * wy) >> 16) as u8
+                };
+                px.copy_from_slice(&[mix(2), mix(1), mix(0), 255]);
+            }
+        }
+    };
+    if dw.saturating_mul(dh) < 2_000_000 {
+        scale_band(&mut dst[..dw * dh * 4], 0);
+        return;
+    }
     let band = dh.div_ceil(4).max(1);
     std::thread::scope(|scope| {
         for (bi, rows) in dst[..dw * dh * 4].chunks_mut(band * dw * 4).enumerate() {
-            let (xs, ys) = (&xs, &ys);
-            scope.spawn(move || {
-                for (ri, row) in rows.chunks_exact_mut(dw * 4).enumerate() {
-                    let (y0, y1, wy) = ys[bi * band + ri];
-                    let (r0, r1) = (&src[y0 * sw * 4..], &src[y1 * sw * 4..]);
-                    for (px, &(x0, x1, wx)) in row.chunks_exact_mut(4).zip(xs.iter()) {
-                        let mix = |c: usize| {
-                            let top = u32::from(r0[x0 * 4 + c]) * (256 - wx)
-                                + u32::from(r0[x1 * 4 + c]) * wx;
-                            let bot = u32::from(r1[x0 * 4 + c]) * (256 - wx)
-                                + u32::from(r1[x1 * 4 + c]) * wx;
-                            ((top * (256 - wy) + bot * wy) >> 16) as u8
-                        };
-                        px.copy_from_slice(&[mix(2), mix(1), mix(0), 255]);
-                    }
-                }
-            });
+            scope.spawn(move || scale_band(rows, bi * band));
         }
     });
 }
@@ -446,7 +523,7 @@ fn make_sample(frame: &Raster, ts_100ns: i64, dur_100ns: i64) -> Result<IMFSampl
 }
 
 /// Sample of `w`×`h` BGRA pixels; the frame is scaled when its size differs.
-fn make_sample_sized(
+pub(crate) fn make_sample_sized(
     frame: &Raster,
     w: u32,
     h: u32,
@@ -788,6 +865,7 @@ struct Cached {
     reader: IMFSourceReader,
     /// Timestamp (100 ns) of `frame`. The reader sits just after that sample.
     at: Option<i64>,
+    max_w: Option<u32>,
     frame: Option<Raster>,
 }
 // SAFETY: the wrapped COM object is only touched while holding the reader's mutexes.
@@ -805,16 +883,24 @@ impl MfVideoReader {
     }
 }
 
-fn open(path: &Path) -> Result<IMFSourceReader, RecordError> {
+pub(crate) fn open_reader(path: &Path) -> Result<IMFSourceReader, RecordError> {
     init_mf()?;
+    open_reader_inner(path, true).or_else(|_| open_reader_inner(path, false))
+}
+
+fn open_reader_inner(path: &Path, hardware: bool) -> Result<IMFSourceReader, RecordError> {
     // SAFETY: attributes and reader are COM objects owned by the wrappers.
     unsafe {
         let mut attrs: Option<IMFAttributes> = None;
-        MFCreateAttributes(&mut attrs, 1).map_err(err)?;
+        MFCreateAttributes(&mut attrs, 2).map_err(err)?;
         let attrs = attrs.ok_or_else(|| err("no attributes"))?;
         attrs
             .SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)
             .map_err(err)?;
+        let _ = attrs.SetUINT32(
+            &MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+            u32::from(hardware),
+        );
         let p = wide(path);
         let reader = MFCreateSourceReaderFromURL(PCWSTR(p.as_ptr()), &attrs).map_err(err)?;
         let want = MFCreateMediaType().map_err(err)?;
@@ -829,7 +915,7 @@ fn open(path: &Path) -> Result<IMFSourceReader, RecordError> {
     }
 }
 
-fn frame_size(reader: &IMFSourceReader) -> Result<(u32, u32, i32), RecordError> {
+pub(crate) fn frame_size(reader: &IMFSourceReader) -> Result<(u32, u32, i32), RecordError> {
     // SAFETY: attribute reads on a valid media type.
     unsafe {
         let mt = reader
@@ -848,7 +934,7 @@ fn frame_size(reader: &IMFSourceReader) -> Result<(u32, u32, i32), RecordError> 
 impl VideoReader for MfVideoReader {
     fn probe(&self, path: &Path) -> Result<VideoInfo, RecordError> {
         let _g = self.lock.lock().map_err(|_| err("reader lock poisoned"))?;
-        let reader = open(path)?;
+        let reader = open_reader(path)?;
         let (width, height, _) = frame_size(&reader)?;
         // SAFETY: PROPVARIANT read of a VT_UI8 duration (100 ns units) and a media type query.
         let (duration_100ns, has_audio) = unsafe {
@@ -873,38 +959,131 @@ impl VideoReader for MfVideoReader {
     }
 
     fn frame_at(&self, path: &Path, ms: u64) -> Result<Raster, RecordError> {
+        self.decode_at(path, ms, None)
+    }
+
+    fn frame_at_scaled(&self, path: &Path, ms: u64, max_w: u32) -> Result<Raster, RecordError> {
+        let cap = (max_w >= 16).then_some(max_w);
+        self.decode_at(path, ms, cap)
+    }
+
+    fn filmstrip(
+        &self,
+        path: &Path,
+        count: usize,
+        max_w: u32,
+    ) -> Result<Vec<(usize, Raster)>, RecordError> {
+        use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+        let count = count.clamp(1, 24);
+        let reader = open_reader(path)?;
+        let (nw, nh, _) = frame_size(&reader)?;
+        // SAFETY: reads presentation duration in 100-ns units.
+        let dur_hns = unsafe {
+            reader
+                .GetPresentationAttribute(0xFFFF_FFFF_u32, &MF_PD_DURATION)
+                .ok()
+                .and_then(|v| u64::try_from(&v).ok())
+                .unwrap_or(0)
+        } as i64;
+        let dur_ms = (dur_hns.max(0) / 10_000) as u64;
+        let cap = (max_w >= 16).then_some(max_w);
+        let mut out = Vec::with_capacity(count);
+        let mut cur_ts: Option<i64> = None;
+        let mut last_img: Option<Raster> = None;
+        for i in 0..count {
+            let ms = dur_ms.saturating_mul(i as u64) / (count as u64);
+            let target = (ms.min(i64::MAX as u64 / 10_000) as i64).saturating_mul(10_000);
+            let need_seek = cur_ts.is_none_or(|at| target < at || target - at > 30_000_000);
+            // SAFETY: seeks and reads samples from the dedicated filmstrip reader.
+            let decoded = unsafe {
+                if need_seek && i > 0 {
+                    let _ = reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(target));
+                }
+                let mut picked: Option<(IMFSample, i64)> = None;
+                for _ in 0..8_000 {
+                    let (mut flags, mut ts) = (0u32, 0i64);
+                    let mut sample: Option<IMFSample> = None;
+                    if reader
+                        .ReadSample(
+                            MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
+                            0,
+                            None,
+                            Some(&mut flags),
+                            Some(&mut ts),
+                            Some(&mut sample),
+                        )
+                        .is_err()
+                    {
+                        break;
+                    }
+                    const FLAG_ERROR: u32 = 0x0000_0001;
+                    const FLAG_EOS: u32 = 0x0000_0002;
+                    if flags & (FLAG_ERROR | FLAG_EOS) != 0 {
+                        break;
+                    }
+                    if let Some(s) = sample {
+                        picked = Some((s, ts));
+                        if ts >= target {
+                            break;
+                        }
+                    }
+                }
+                picked
+            };
+            if let Some((sample, ts)) = decoded {
+                cur_ts = Some(ts);
+                if let Ok(r) = extract_sample_scaled(&reader, &sample, nw, nh, cap) {
+                    last_img = Some(r.clone());
+                    out.push((i, r));
+                    continue;
+                }
+            }
+            if let Some(prev) = &last_img {
+                out.push((i, prev.clone()));
+            }
+        }
+        if out.is_empty() {
+            return Err(err("no filmstrip frames decoded"));
+        }
+        Ok(out)
+    }
+}
+
+impl MfVideoReader {
+    #[allow(clippy::cognitive_complexity)]
+    fn decode_at(&self, path: &Path, ms: u64, max_w: Option<u32>) -> Result<Raster, RecordError> {
         use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
         let _g = self.lock.lock().map_err(|_| err("reader lock poisoned"))?;
         let mut cache = self.cache.lock().map_err(|_| err("cache lock poisoned"))?;
         if cache.as_ref().is_none_or(|c| c.path != path) {
             *cache = Some(Cached {
                 path: path.to_path_buf(),
-                reader: open(path)?,
+                reader: open_reader(path)?,
                 at: None,
+                max_w: None,
                 frame: None,
             });
         }
         let target = (ms.min(i64::MAX as u64 / 10_000) as i64).saturating_mul(10_000);
-        // Reuse the cached frame only for virtually identical timestamps (within 15 ms).
-        // Earlier code returned the stale frame for ANY backward seek (target <= at), freezing
-        // the preview whenever the user dragged the timeline slider left.
+        // Reuse the cached frame for nearly identical timestamps (within 20 ms) when its
+        // resolution matches the request; never return stale frames on backward scrubs.
         if let Some(c) = cache.as_ref()
-            && c.at.is_some_and(|at| target.abs_diff(at) < 150_000)
-            && let Some(frame) = c.frame.clone()
+            && c.at.is_some_and(|at| target.abs_diff(at) < 200_000)
+            && let Some(frame) = c.frame.as_ref()
+            && (c.max_w == max_w
+                || (c.max_w.is_none() && max_w.is_some_and(|cap| frame.width() <= cap)))
         {
-            return Ok(frame);
+            return Ok(frame.clone());
         }
         let (reader, forward) = {
             let c = cache.as_ref().ok_or_else(|| err("no reader"))?;
-            // Decode sequentially only for short forward steps (<= 1.5 s); seek directly for
-            // backward scrubbing and large forward jumps so the timeline stays responsive.
             let short_fwd =
                 c.at.is_some_and(|at| target > at && target.abs_diff(at) <= 15_000_000);
             (c.reader.clone(), short_fwd)
         };
         drop(cache);
         let (nw, nh, _) = frame_size(&reader)?;
-        // SAFETY: seek + read loop; buffers are locked only while copying.
+        // SAFETY: seek + read loop; buffers are locked only while copying/scaling.
         let (raster, delivered) = unsafe {
             if !forward {
                 let pos = PROPVARIANT::from(target);
@@ -955,68 +1134,7 @@ impl VideoReader for MfVideoReader {
                 }
                 return self.held_frame(path);
             };
-            // The decoder renegotiates its output type (padded size, stride) once it sees the
-            // stream, so the format is read again after decoding.
-            let (cw, ch, stride) = frame_size(&reader)?;
-            let (ox, oy, w, h) = display_area(&reader)
-                .map(|(x, y, dw, dh)| {
-                    (
-                        x.min(cw),
-                        y.min(ch),
-                        dw.min(cw.saturating_sub(x)),
-                        dh.min(ch.saturating_sub(y)),
-                    )
-                })
-                .filter(|&(_, _, dw, dh)| dw > 0 && dh > 0)
-                .unwrap_or((0, 0, cw.min(nw), ch.min(nh)));
-            let buf = sample.GetBufferByIndex(0).map_err(err)?;
-            let raster = if let Ok(b2) = buf.cast::<IMF2DBuffer2>() {
-                let (mut scan0, mut pitch) = (std::ptr::null_mut::<u8>(), 0i32);
-                let (mut start, mut len) = (std::ptr::null_mut::<u8>(), 0u32);
-                b2.Lock2DSize(
-                    MF2DBuffer_LockFlags_Read,
-                    &mut scan0,
-                    &mut pitch,
-                    &mut start,
-                    &mut len,
-                )
-                .map_err(err)?;
-                let res = if start.is_null() || scan0.is_null() {
-                    Err(err("2D buffer lock returned null"))
-                } else {
-                    let s_addr = start as usize;
-                    let p_addr = scan0 as usize;
-                    let end = s_addr.saturating_add(len as usize);
-                    if p_addr < s_addr || p_addr > end {
-                        Err(err("2D buffer scan0 out of range"))
-                    } else {
-                        let data = std::slice::from_raw_parts(start, len as usize);
-                        let top = (p_addr - s_addr) as isize;
-                        copy_bgra(data, top, pitch as isize, ox, oy, w, h)
-                    }
-                };
-                b2.Unlock2D().map_err(err)?;
-                res?
-            } else {
-                let buf = sample.ConvertToContiguousBuffer().map_err(err)?;
-                let (mut ptr, mut len) = (std::ptr::null_mut::<u8>(), 0u32);
-                buf.Lock(&mut ptr, None, Some(&mut len)).map_err(err)?;
-                let res = if ptr.is_null() {
-                    Err(err("buffer lock returned null"))
-                } else {
-                    let data = std::slice::from_raw_parts(ptr, len as usize);
-                    let row = (stride.unsigned_abs() as usize).max(cw as usize * 4) as isize;
-                    // Positive stride = top-down rows; negative = last row comes first in memory.
-                    let (top, pitch) = if stride < 0 {
-                        (row.saturating_mul(ch as isize - 1), -row)
-                    } else {
-                        (0, row)
-                    };
-                    copy_bgra(data, top, pitch, ox, oy, w, h)
-                };
-                buf.Unlock().map_err(err)?;
-                res?
-            };
+            let raster = extract_sample_scaled(&reader, &sample, nw, nh, max_w)?;
             (raster, last_ts)
         };
         if let Ok(mut cache) = self.cache.lock()
@@ -1024,13 +1142,12 @@ impl VideoReader for MfVideoReader {
             && c.path == path
         {
             c.at = Some(delivered);
+            c.max_w = max_w;
             c.frame = Some(raster.clone());
         }
         Ok(raster)
     }
-}
 
-impl MfVideoReader {
     fn held_frame(&self, path: &Path) -> Result<Raster, RecordError> {
         self.cache
             .lock()
@@ -1042,8 +1159,91 @@ impl MfVideoReader {
     }
 }
 
+/// Extract a decoded MF sample directly into an RGBA `Raster` sized to `target_w` × `target_h`.
+pub(crate) fn decode_sample_to_raster(
+    reader: &IMFSourceReader,
+    sample: &IMFSample,
+    nw: u32,
+    nh: u32,
+) -> Result<Raster, RecordError> {
+    extract_sample_scaled(reader, sample, nw, nh, None)
+}
+
+fn extract_sample_scaled(
+    reader: &IMFSourceReader,
+    sample: &IMFSample,
+    nw: u32,
+    nh: u32,
+    max_w: Option<u32>,
+) -> Result<Raster, RecordError> {
+    // The decoder renegotiates its output type (padded size, stride) once it sees the stream.
+    let (cw, ch, stride) = frame_size(reader)?;
+    let (ox, oy, w, h) = display_area(reader)
+        .map(|(x, y, dw, dh)| {
+            (
+                x.min(cw),
+                y.min(ch),
+                dw.min(cw.saturating_sub(x)),
+                dh.min(ch.saturating_sub(y)),
+            )
+        })
+        .filter(|&(_, _, dw, dh)| dw > 0 && dh > 0)
+        .unwrap_or((0, 0, cw.min(nw), ch.min(nh)));
+    // SAFETY: buffers are locked only while copying/scaling pixels into an owned Vec.
+    unsafe {
+        let buf = sample.GetBufferByIndex(0).map_err(err)?;
+        if let Ok(b2) = buf.cast::<IMF2DBuffer2>() {
+            let (mut scan0, mut pitch) = (std::ptr::null_mut::<u8>(), 0i32);
+            let (mut start, mut len) = (std::ptr::null_mut::<u8>(), 0u32);
+            b2.Lock2DSize(
+                MF2DBuffer_LockFlags_Read,
+                &mut scan0,
+                &mut pitch,
+                &mut start,
+                &mut len,
+            )
+            .map_err(err)?;
+            let res = if start.is_null() || scan0.is_null() {
+                Err(err("2D buffer lock returned null"))
+            } else {
+                let s_addr = start as usize;
+                let p_addr = scan0 as usize;
+                let end = s_addr.saturating_add(len as usize);
+                if p_addr < s_addr || p_addr > end {
+                    Err(err("2D buffer scan0 out of range"))
+                } else {
+                    let data = std::slice::from_raw_parts(start, len as usize);
+                    let top = (p_addr - s_addr) as isize;
+                    copy_bgra_fit(data, top, pitch as isize, ox, oy, w, h, max_w)
+                }
+            };
+            b2.Unlock2D().map_err(err)?;
+            res
+        } else {
+            let buf = sample.ConvertToContiguousBuffer().map_err(err)?;
+            let (mut ptr, mut len) = (std::ptr::null_mut::<u8>(), 0u32);
+            buf.Lock(&mut ptr, None, Some(&mut len)).map_err(err)?;
+            let res = if ptr.is_null() {
+                Err(err("buffer lock returned null"))
+            } else {
+                let data = std::slice::from_raw_parts(ptr, len as usize);
+                let row = (stride.unsigned_abs() as usize).max(cw as usize * 4) as isize;
+                // Positive stride = top-down rows; negative = last row comes first in memory.
+                let (top, pitch) = if stride < 0 {
+                    (row.saturating_mul(ch as isize - 1), -row)
+                } else {
+                    (0, row)
+                };
+                copy_bgra_fit(data, top, pitch, ox, oy, w, h, max_w)
+            };
+            buf.Unlock().map_err(err)?;
+            res
+        }
+    }
+}
+
 /// Visible area of the decoded frame (`MF_MT_MINIMUM_DISPLAY_APERTURE`): x, y, width, height.
-fn display_area(reader: &IMFSourceReader) -> Option<(u32, u32, u32, u32)> {
+pub(crate) fn display_area(reader: &IMFSourceReader) -> Option<(u32, u32, u32, u32)> {
     // SAFETY: blob read into a 16-byte buffer (sizeof MFVideoArea) on a valid media type.
     unsafe {
         let mt = reader
@@ -1064,9 +1264,11 @@ fn display_area(reader: &IMFSourceReader) -> Option<(u32, u32, u32, u32)> {
     }
 }
 
-/// Copy a `w`×`h` window at (`ox`, `oy`) out of a BGRA frame whose top row starts at byte `top`
-/// of `data` and whose rows are `pitch` bytes apart (negative for bottom-up memory).
-fn copy_bgra(
+/// Copy (and optionally downscale in one pass) a `w`×`h` window at (`ox`, `oy`) out of a BGRA
+/// frame whose top row starts at byte `top` of `data` and whose rows are `pitch` bytes apart
+/// (negative for bottom-up memory).
+#[allow(clippy::too_many_arguments)]
+fn copy_bgra_fit(
     data: &[u8],
     top: isize,
     pitch: isize,
@@ -1074,6 +1276,7 @@ fn copy_bgra(
     oy: u32,
     w: u32,
     h: u32,
+    max_w: Option<u32>,
 ) -> Result<Raster, RecordError> {
     let short = || err("short frame buffer");
     if w == 0
@@ -1084,24 +1287,57 @@ fn copy_bgra(
     {
         return Err(err("frame size out of bounds"));
     }
-    let row_bytes = (w as usize).checked_mul(4).ok_or_else(short)?;
-    let total = row_bytes.checked_mul(h as usize).ok_or_else(short)?;
-    let mut rgba = Vec::new();
-    rgba.try_reserve_exact(total)
-        .map_err(|_| err("frame allocation failed"))?;
-    for y in 0..h as isize {
+    let row_off = |y: isize| -> Result<&[u8], RecordError> {
+        let row_bytes = (w as usize).checked_mul(4).ok_or_else(short)?;
         let at = top
             .checked_add(pitch.checked_mul(y + oy as isize).ok_or_else(short)?)
             .and_then(|v| v.checked_add(ox as isize * 4))
             .and_then(|v| usize::try_from(v).ok())
             .ok_or_else(short)?;
         let end = at.checked_add(row_bytes).ok_or_else(short)?;
-        let line = data.get(at..end).ok_or_else(short)?;
-        for px in line.chunks_exact(4) {
-            rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+        data.get(at..end).ok_or_else(short)
+    };
+    let (tw, th) = match max_w.filter(|&mw| mw >= 16 && w > mw) {
+        Some(mw) => {
+            let scaled_h = (u64::from(h) * u64::from(mw) / u64::from(w)).clamp(1, 4096) as u32;
+            (mw, scaled_h)
+        }
+        None => (w, h),
+    };
+    let out_row = (tw as usize).checked_mul(4).ok_or_else(short)?;
+    let total = out_row.checked_mul(th as usize).ok_or_else(short)?;
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(total)
+        .map_err(|_| err("frame allocation failed"))?;
+    rgba.resize(total, 255);
+    if tw == w && th == h {
+        for (y, dst_row) in rgba.chunks_exact_mut(out_row).enumerate() {
+            let line = row_off(y as isize)?;
+            for (dp, sp) in dst_row.chunks_exact_mut(4).zip(line.chunks_exact(4)) {
+                dp[0] = sp[2];
+                dp[1] = sp[1];
+                dp[2] = sp[0];
+            }
+        }
+    } else {
+        // Single-pass box/bilinear-nearest downscale during BGRA->RGBA copy avoids allocating
+        // a full-resolution intermediate Raster during timeline scrubbing and thumbnail decoding.
+        let xs: Vec<usize> = (0..tw as usize)
+            .map(|x| ((x * w as usize) / tw as usize).min(w as usize - 1) * 4)
+            .collect();
+        for (y, dst_row) in rgba.chunks_exact_mut(out_row).enumerate() {
+            let sy = ((y * h as usize) / th as usize).min(h as usize - 1) as isize;
+            let line = row_off(sy)?;
+            for (dp, &sx) in dst_row.chunks_exact_mut(4).zip(xs.iter()) {
+                if let Some(sp) = line.get(sx..sx + 3) {
+                    dp[0] = sp[2];
+                    dp[1] = sp[1];
+                    dp[2] = sp[0];
+                }
+            }
         }
     }
-    Raster::from_rgba(w, h, rgba).map_err(err)
+    Raster::from_rgba(tw, th, rgba).map_err(err)
 }
 
 // ------------------------------------------------------------------ writer (video editing output)
@@ -1239,10 +1475,10 @@ mod tests {
         assert_eq!(h264_level(2560, 1440, 30), 50);
         assert_eq!(h264_level(3840, 2160, 30), 51);
         assert_eq!(h264_level(3840, 2160, 60), 52);
-        assert_eq!(bitrate_for(1920, 1080, 30, Codec::H264), 2_488_320);
-        assert_eq!(bitrate_for(3840, 2160, 60, Codec::H264), 19_906_560);
-        assert_eq!(bitrate_for(7680, 4320, 120, Codec::H264), 40_000_000);
-        assert_eq!(bitrate_for(2, 2, 1, Codec::H264), 400_000);
+        assert_eq!(bitrate_for(1920, 1080, 30, Codec::H264), 1_944_000);
+        assert_eq!(bitrate_for(3840, 2160, 60, Codec::H264), 15_552_000);
+        assert_eq!(bitrate_for(7680, 4320, 120, Codec::H264), 32_000_000);
+        assert_eq!(bitrate_for(2, 2, 1, Codec::H264), 350_000);
         assert!(
             bitrate_for(3840, 2160, 30, Codec::H265) < bitrate_for(3840, 2160, 30, Codec::H264)
         );

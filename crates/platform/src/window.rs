@@ -1,7 +1,6 @@
 //! Main-window tray behaviour. Minimised windows stop receiving frames (so tray events would never
 //! be processed), so "tray mode" keeps the window alive off-screen and removes its taskbar button.
 
-use std::os::windows::process::CommandExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
@@ -852,23 +851,53 @@ pub fn center_on_monitor(anchor: Option<(i32, i32)>) -> bool {
 }
 
 /// Windows can route Print Screen to the Snipping Tool, which prevents any other app from owning
-/// it. Turn that routing off for the current user so screenIt's Print Screen hotkey works.
+/// it. Turn that routing off directly via the registry (no `reg.exe` subprocess) so screenIt's
+/// Print Screen hotkey works.
 pub fn release_print_screen_from_snipping() {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = std::process::Command::new("reg")
-        .args([
-            "add",
-            r"HKCU\Control Panel\Keyboard",
-            "/v",
-            "PrintScreenKeyForSnippingEnabled",
-            "/t",
-            "REG_DWORD",
-            "/d",
-            "0",
-            "/f",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD, REG_OPTION_NON_VOLATILE, RegCloseKey,
+        RegCreateKeyExW, RegSetValueExW,
+    };
+    let key: Vec<u16> = "Control Panel\\Keyboard"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let name: Vec<u16> = "PrintScreenKeyForSnippingEnabled"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut h: HKEY = std::ptr::null_mut();
+    // SAFETY: `key` is NUL-terminated UTF-16 and `h` is a valid out-pointer.
+    let rc = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            std::ptr::null(),
+            &mut h,
+            std::ptr::null_mut(),
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return;
+    }
+    let val: u32 = 0;
+    // SAFETY: `name` is NUL-terminated, `h` is an open key, `val` is a 4-byte REG_DWORD.
+    unsafe {
+        let _ = RegSetValueExW(
+            h,
+            name.as_ptr(),
+            0,
+            REG_DWORD,
+            (&val as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = RegCloseKey(h);
+    }
 }
 
 #[cfg(test)]

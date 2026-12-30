@@ -40,7 +40,7 @@ fn load_meta(video: &Path) -> Meta {
 
 fn save_meta(video: &Path, m: &Meta) -> Result<(), String> {
     let text = serde_json::to_string_pretty(m).map_err(|e| e.to_string())?;
-    std::fs::write(meta_path(video), text).map_err(|e| e.to_string())
+    crate::settings::write_atomic(&meta_path(video), text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// `0:00 Intro` lines in the form video sites read as chapters.

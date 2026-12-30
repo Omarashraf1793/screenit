@@ -8,6 +8,7 @@ pub mod automation;
 pub mod autostart;
 pub mod camera;
 mod clipboard;
+pub mod creds;
 pub mod dup;
 pub mod hotkeys;
 mod icon_glyph;
@@ -15,6 +16,7 @@ pub mod input;
 pub mod instance;
 pub mod keyhook;
 pub mod mf;
+mod mf_trim;
 mod ocr;
 mod playback;
 mod screen;
@@ -84,6 +86,8 @@ pub fn services() -> Services {
         })),
         video: Some(Arc::new(MfVideoReader::new())),
         video_writer: Some(Arc::new(MfVideoWriter)),
+        video_trimmer: Some(Arc::new(mf_trim::MfVideoTrimmer)),
+        secrets: Some(Arc::new(creds::WinCredStore)),
         player: Some(Arc::new(playback::MfTrackPlayer::new())),
         ..Services::default()
     }

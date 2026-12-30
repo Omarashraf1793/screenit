@@ -10,6 +10,48 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 pub const SETTINGS_VERSION: u32 = 1;
+const KEY_OCR_LLM: &str = "ocr.llm_api_key";
+const KEY_SPEECH: &str = "speech.api_key";
+
+/// OS-backed credential storage so API keys are never left in plaintext inside `settings.json`.
+pub trait SecretStore: Send + Sync {
+    fn get(&self, key: &str) -> Option<String>;
+    fn set(&self, key: &str, value: &str) -> Result<(), String>;
+    fn delete(&self, key: &str) -> Result<(), String>;
+}
+
+/// Atomic file write (PID + sequence temp file, renamed over `path`, cleaned up on failure).
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    if let Some(dir) = path.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.{seq}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn store_secret(store: &dyn SecretStore, key: &str, value: &str) -> Result<(), CommandError> {
+    let res = if value.is_empty() {
+        store.delete(key)
+    } else {
+        store.set(key, value)
+    };
+    res.map_err(|e| CommandError::Failed(format!("credential store: {e}")))
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -80,7 +122,7 @@ pub struct OcrSettings {
     pub language: String,
     pub llm_url: String,
     pub llm_model: String,
-    /// Stored in the settings file in plain text; empty for LM Studio's default.
+    /// Stored in Windows Credential Manager when available (cleared from `settings.json`).
     pub llm_api_key: String,
     pub llm_timeout_secs: u32,
 }
@@ -116,7 +158,7 @@ pub struct SpeechSettings {
     pub tts_url: String,
     pub tts_model: String,
     pub tts_voice: String,
-    /// Stored in the settings file in plain text.
+    /// Stored in Windows Credential Manager when available (cleared from `settings.json`).
     pub api_key: String,
     pub timeout_secs: u32,
 }
@@ -292,28 +334,10 @@ impl Settings {
 
     /// Atomic write: temp file then rename.
     pub fn save(&self, path: &Path) -> Result<(), CommandError> {
-        let io = |e: std::io::Error| CommandError::Failed(format!("settings: {e}"));
-        if let Some(dir) = path.parent()
-            && !dir.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(dir).map_err(io)?;
-        }
-        static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| CommandError::Failed(format!("settings: {e}")))?;
-        let seq = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(format!(".{}.{seq}.tmp", std::process::id()));
-        let tmp = std::path::PathBuf::from(tmp);
-        if let Err(e) = std::fs::write(&tmp, text) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(io(e));
-        }
-        if let Err(e) = std::fs::rename(&tmp, path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(io(e));
-        }
-        Ok(())
+        write_atomic(path, text.as_bytes())
+            .map_err(|e| CommandError::Failed(format!("settings: {e}")))
     }
 
     /// Replace invalid values with defaults (used for hand-edited files).
@@ -469,21 +493,57 @@ impl Session {
     }
 
     /// Persist when a settings file is configured. Failures are reported to the caller.
+    /// When an OS secret store is present, API keys are written there and blanked in `settings.json`.
     pub fn persist_settings(&mut self) -> Result<(), CommandError> {
         self.settings.presets = Some(self.presets.clone());
-        match self.settings_path.clone() {
-            Some(p) => self.settings.save(&p),
-            None => Ok(()),
+        let Some(p) = self.settings_path.clone() else {
+            return Ok(());
+        };
+        if let Some(store) = self.services.secrets.as_ref() {
+            store_secret(store.as_ref(), KEY_OCR_LLM, &self.settings.ocr.llm_api_key)?;
+            store_secret(store.as_ref(), KEY_SPEECH, &self.settings.speech.api_key)?;
+            let mut redacted = self.settings.clone();
+            redacted.ocr.llm_api_key.clear();
+            redacted.speech.api_key.clear();
+            return redacted.save(&p);
         }
+        self.settings.save(&p)
     }
 
-    /// Load settings from `path` and remember it for later saves.
+    /// Load settings from `path` and remember it for later saves. Migrates any legacy plaintext
+    /// API keys into the OS secret store and rewrites `settings.json` with blanked keys.
     pub fn use_settings_file(&mut self, path: PathBuf) {
         self.settings = Settings::load(&path);
         if let Some(p) = self.settings.presets.clone() {
             self.presets = p;
         }
-        self.settings_path = Some(path);
+        self.settings_path = Some(path.clone());
+        if let Some(store) = self.services.secrets.clone() {
+            let mut migrated = false;
+            if !self.settings.ocr.llm_api_key.is_empty() {
+                if store
+                    .set(KEY_OCR_LLM, &self.settings.ocr.llm_api_key)
+                    .is_ok()
+                {
+                    migrated = true;
+                }
+            } else if let Some(v) = store.get(KEY_OCR_LLM) {
+                self.settings.ocr.llm_api_key = v;
+            }
+            if !self.settings.speech.api_key.is_empty() {
+                if store.set(KEY_SPEECH, &self.settings.speech.api_key).is_ok() {
+                    migrated = true;
+                }
+            } else if let Some(v) = store.get(KEY_SPEECH) {
+                self.settings.speech.api_key = v;
+            }
+            if migrated {
+                let mut redacted = self.settings.clone();
+                redacted.ocr.llm_api_key.clear();
+                redacted.speech.api_key.clear();
+                let _ = redacted.save(&path);
+            }
+        }
         self.apply_settings();
     }
 
@@ -722,5 +782,57 @@ mod tests {
         s.sanitize();
         assert_eq!(s.general.language, "en");
         assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn secret_store_migrates_and_redacts_api_keys() {
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Default)]
+        struct MemSecrets(Mutex<HashMap<String, String>>);
+        impl SecretStore for MemSecrets {
+            fn get(&self, key: &str) -> Option<String> {
+                self.0.lock().ok()?.get(key).cloned()
+            }
+            fn set(&self, key: &str, value: &str) -> Result<(), String> {
+                self.0
+                    .lock()
+                    .map_err(|_| "poison".to_string())?
+                    .insert(key.to_string(), value.to_string());
+                Ok(())
+            }
+            fn delete(&self, key: &str) -> Result<(), String> {
+                self.0
+                    .lock()
+                    .map_err(|_| "poison".to_string())?
+                    .remove(key);
+                Ok(())
+            }
+        }
+
+        let p = tmp("secrets");
+        let mut legacy = Settings::default();
+        legacy.ocr.llm_api_key = "ocr-secret".into();
+        legacy.speech.api_key = "speech-secret".into();
+        legacy.save(&p).unwrap();
+
+        let store = Arc::new(MemSecrets::default());
+        let mut s = Session::new(crate::Services {
+            secrets: Some(store.clone()),
+            ..Default::default()
+        });
+        s.use_settings_file(p.clone());
+        assert_eq!(s.settings.ocr.llm_api_key, "ocr-secret");
+        assert_eq!(s.settings.speech.api_key, "speech-secret");
+        let on_disk = std::fs::read_to_string(&p).unwrap();
+        assert!(!on_disk.contains("ocr-secret"));
+        assert!(!on_disk.contains("speech-secret"));
+        assert_eq!(store.get(KEY_OCR_LLM).as_deref(), Some("ocr-secret"));
+        assert_eq!(store.get(KEY_SPEECH).as_deref(), Some("speech-secret"));
+
+        // Clearing a key removes it from the secret store too.
+        s.set_setting("ocr.llm_api_key", json!("")).unwrap();
+        assert_eq!(store.get(KEY_OCR_LLM), None);
     }
 }

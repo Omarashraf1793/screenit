@@ -17,7 +17,7 @@ The interface fonts come with egui: Ubuntu Light (Ubuntu Font Licence 1.0), Hack
 
 Libraries include eframe and egui, ureq, toml, unicode-bidi, ar-reshaper, windows and windows-sys, tray-icon, image, ab_glyph, zip, serde, clap and chrono, under permissive licenses (MIT, Apache-2.0, or similar). The full list is in Cargo.lock.
 
-Capture, recording, OCR and encoding use components that ship with Windows: GDI, DWM, Media Foundation, WASAPI and Windows.Media.Ocr. Optional video trimming uses an external ffmpeg.exe helper (next to screenit.exe or in PATH).
+Capture, recording, playback, trimming, OCR and encoding use components that ship with Windows: GDI, DWM, Media Foundation, WASAPI and Windows.Media.Ocr.
 
 Snagit is a trademark of TechSmith Corporation. screenIt is an independent project and is not affiliated with or endorsed by TechSmith.
 ";

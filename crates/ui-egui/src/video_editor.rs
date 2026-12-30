@@ -3,13 +3,14 @@
 //! Displays an async-decoded preview stage (<= 1280px wide, zero UI-thread stalling) above a
 //! filmstrip timeline with joined draggable green (start) and red (end) selection handles,
 //! one-click Cut / Keep only, Undo / Redo for cuts, click-to-restore cut regions, and background
-//! MP4 export via `ffmpeg.exe`.
+//! native Media Foundation MP4 export.
 
 use crate::icons::{self, Icon};
-use crate::trim_ffmpeg::{
-    CutRange, ExportJob, ExportMode, ExportRequest, ExportUpdate, FfmpegInfo, FfmpegSource,
-    cut_seam_positions, default_trimmed_path, extract_frame_png, find_ffmpeg, find_ffprobe,
-    is_same_file, kept_duration_ms, kept_to_source, merge_cuts, source_to_kept, start_export,
+use crate::video_trim::{
+    CutRange, ExportJob, ExportMode, ExportRequest, ExportUpdate, cut_seam_positions,
+    default_trimmed_path, is_same_file, kept_duration_ms, kept_duration_segs, kept_segments,
+    kept_to_source, kept_to_source_segs, merge_cuts, source_to_kept, source_to_kept_segs,
+    start_export,
 };
 use crate::video_worker::{PREVIEW_DRAG_MAX_W, PREVIEW_MAX_W, VideoWorker, WorkerMsg};
 use crate::{UiApp, default_filename, theme};
@@ -23,7 +24,7 @@ const FILMSTRIP_COUNT: usize = 16;
 const TIMELINE_H: f32 = 72.0;
 const HANDLE_W: f32 = 18.0;
 const HANDLE_PROTRUDE: f32 = 5.0;
-const DRAG_SEEK_MS: u64 = 50;
+const DRAG_SEEK_MS: u64 = 33;
 const MIN_SEL_MS: u64 = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,7 +38,6 @@ pub(crate) struct VideoEditor {
     pub path: String,
     job_id: u64,
     pub duration_ms: u64,
-    has_audio: bool,
     pub pos_ms: u64,
     pub playing: bool,
     last_tick: Instant,
@@ -59,8 +59,6 @@ pub(crate) struct VideoEditor {
     preview_err: Option<String>,
     filmstrip: Vec<Option<egui::TextureHandle>>,
     thumbs_requested: bool,
-    ffmpeg: Option<FfmpegInfo>,
-    ffprobe: Option<PathBuf>,
     mode: ExportMode,
     job: Option<ExportJob>,
     progress: f32,
@@ -74,7 +72,6 @@ impl Default for VideoEditor {
             path: String::new(),
             job_id: 0,
             duration_ms: 1,
-            has_audio: false,
             pos_ms: 0,
             playing: false,
             last_tick: Instant::now(),
@@ -96,8 +93,6 @@ impl Default for VideoEditor {
             preview_err: None,
             filmstrip: vec![None; FILMSTRIP_COUNT],
             thumbs_requested: false,
-            ffmpeg: None,
-            ffprobe: None,
             mode: ExportMode::Accurate,
             job: None,
             progress: 0.0,
@@ -157,16 +152,8 @@ impl VideoEditor {
             j.cancel();
         }
         self.job_id = self.job_id.wrapping_add(1);
-        self.ffmpeg = find_ffmpeg();
-        self.ffprobe = find_ffprobe();
-        worker.set_tools(
-            self.ffmpeg.as_ref().map(|f| f.path.clone()),
-            self.ffprobe.clone(),
-            ctx,
-        );
         self.path = path.to_string();
         self.duration_ms = known_duration_ms.unwrap_or(1).max(1);
-        self.has_audio = false;
         self.pos_ms = 0;
         self.playing = false;
         self.last_tick = Instant::now();
@@ -226,7 +213,6 @@ impl VideoEditor {
         self.job_id = self.job_id.wrapping_add(1);
         self.path.clear();
         self.duration_ms = 1;
-        self.has_audio = false;
         self.pos_ms = 0;
         self.mark_in_active = false;
         self.requested_ms = None;
@@ -264,12 +250,11 @@ impl VideoEditor {
             WorkerMsg::Probe {
                 job_id,
                 duration_ms,
-                has_audio,
+                has_audio: _,
             } if job_id == self.job_id => {
                 if duration_ms > 1 || self.duration_ms <= 1 {
                     self.duration_ms = duration_ms.max(1);
                 }
-                self.has_audio = has_audio;
                 if !self.thumbs_requested && self.duration_ms > 1 {
                     self.thumbs_requested = true;
                     worker.request_filmstrip(
@@ -515,7 +500,7 @@ fn tick_step_ms(duration_ms: u64) -> u64 {
     120_000
 }
 
-fn paint_filmstrip(p: &egui::Painter, track: Rect, ed: &VideoEditor, kept_len: u64) {
+fn paint_filmstrip(p: &egui::Painter, track: Rect, ed: &VideoEditor, segs: &[CutRange], kept_len: u64) {
     p.rect_filled(track, 6.0, theme::BG);
     let n = ed.filmstrip.len().max(1);
     let cell_w = track.width() / n as f32;
@@ -528,7 +513,7 @@ fn paint_filmstrip(p: &egui::Painter, track: Rect, ed: &VideoEditor, kept_len: u
         );
         // Map each kept-timeline cell back to its source thumbnail so cut sections vanish at once.
         let kept_ms = kept_len.saturating_mul(i as u64 * 2 + 1) / (n as u64 * 2);
-        let src_ms = kept_to_source(kept_ms, &ed.cuts, src_dur);
+        let src_ms = kept_to_source_segs(kept_ms, segs);
         let src_idx = ((src_ms.saturating_mul(n as u64)) / src_dur).min((n - 1) as u64) as usize;
         if let Some(Some(tex)) = ed.filmstrip.get(src_idx) {
             p.image(tex.id(), cell.shrink(0.5), uv, Color32::WHITE);
@@ -584,11 +569,16 @@ fn paint_cut_seams(
     hovered_cut
 }
 
-fn hit_zones(track: Rect, ed: &VideoEditor, kept_len: u64) -> (Rect, Rect, f32, f32) {
+fn hit_zones(
+    track: Rect,
+    ed: &VideoEditor,
+    segs: &[CutRange],
+    kept_len: u64,
+) -> (Rect, Rect, f32, f32) {
     let dur = kept_len.max(1) as f32;
     let x_for = |ms: u64| track.min.x + (ms.min(kept_len) as f32 / dur) * track.width();
-    let ks = source_to_kept(ed.sel_start_ms, &ed.cuts, ed.duration_ms);
-    let ke = source_to_kept(ed.sel_end_ms, &ed.cuts, ed.duration_ms);
+    let ks = source_to_kept_segs(ed.sel_start_ms, segs);
+    let ke = source_to_kept_segs(ed.sel_end_ms, segs);
     let sx = x_for(ks);
     let ex = x_for(ke);
     let pad_y = 8.0;
@@ -603,14 +593,20 @@ fn hit_zones(track: Rect, ed: &VideoEditor, kept_len: u64) -> (Rect, Rect, f32, 
     (start_zone, end_zone, sx, ex)
 }
 
-fn pick_drag_mode(origin: Pos2, track: Rect, ed: &VideoEditor, kept_len: u64) -> DragMode {
+fn pick_drag_mode(
+    origin: Pos2,
+    track: Rect,
+    ed: &VideoEditor,
+    segs: &[CutRange],
+    kept_len: u64,
+) -> DragMode {
     let dur = kept_len.max(1) as f32;
-    let kp = source_to_kept(ed.pos_ms, &ed.cuts, ed.duration_ms);
+    let kp = source_to_kept_segs(ed.pos_ms, segs);
     let px = track.min.x + (kp.min(kept_len) as f32 / dur) * track.width();
     if origin.y < track.min.y + 2.0 && (origin.x - px).abs() <= 14.0 {
         return DragMode::Playhead;
     }
-    let (start_zone, end_zone, sx, ex) = hit_zones(track, ed, kept_len);
+    let (start_zone, end_zone, sx, ex) = hit_zones(track, ed, segs, kept_len);
     if !ed.has_selection() {
         if origin.x < sx && start_zone.contains(origin) {
             return DragMode::StartHandle;
@@ -661,14 +657,15 @@ fn paint_handles(
     p: &egui::Painter,
     track: Rect,
     ed: &VideoEditor,
+    segs: &[CutRange],
     kept_len: u64,
     hover: Option<Pos2>,
 ) {
     let dur = kept_len.max(1) as f32;
     let x_for = |ms: u64| track.min.x + (ms.min(kept_len) as f32 / dur) * track.width();
-    let ks = source_to_kept(ed.sel_start_ms, &ed.cuts, ed.duration_ms);
-    let ke = source_to_kept(ed.sel_end_ms, &ed.cuts, ed.duration_ms);
-    let kp = source_to_kept(ed.pos_ms, &ed.cuts, ed.duration_ms);
+    let ks = source_to_kept_segs(ed.sel_start_ms, segs);
+    let ke = source_to_kept_segs(ed.sel_end_ms, segs);
+    let kp = source_to_kept_segs(ed.pos_ms, segs);
     let sx = x_for(ks);
     let ex = x_for(ke);
     let px = x_for(kp);
@@ -716,7 +713,7 @@ fn paint_handles(
     let cap = Rect::from_center_size(Pos2::new(px, track.min.y - 9.0), Vec2::new(12.0, 9.0));
     p.rect_filled(cap, 3.0, Color32::WHITE);
 
-    let hover_mode = hover.map(|hp| pick_drag_mode(hp, track, ed, kept_len));
+    let hover_mode = hover.map(|hp| pick_drag_mode(hp, track, ed, segs, kept_len));
     let start_active = ed.drag_mode == Some(DragMode::StartHandle)
         || (ed.drag_mode.is_none() && hover_mode == Some(DragMode::StartHandle));
     let end_active = ed.drag_mode == Some(DragMode::EndHandle)
@@ -759,30 +756,35 @@ struct TimelineOutcome {
     restore_cut: Option<usize>,
 }
 
-fn apply_timeline_input(
-    resp: &egui::Response,
-    ed: &mut VideoEditor,
+struct TimelineInput<'a> {
+    segs: &'a [CutRange],
     kept_len: u64,
     track: Rect,
     hover: Option<Pos2>,
     hovered_cut: Option<usize>,
     blocked: bool,
+}
+
+fn apply_timeline_input(
+    resp: &egui::Response,
+    ed: &mut VideoEditor,
+    ti: &TimelineInput<'_>,
 ) -> (TimelineOutcome, Option<String>) {
     let mut out = TimelineOutcome {
         scrubbed: false,
         drag_ended: false,
         restore_cut: None,
     };
-    let dur = kept_len.max(1) as f32;
-    let src_dur = ed.duration_ms;
-    let cuts_snap = ed.cuts.clone();
+    let dur = ti.kept_len.max(1) as f32;
     let ms_for = |x: f32| {
-        let f = ((x - track.min.x) / track.width().max(1.0)).clamp(0.0, 1.0);
+        let f = ((x - ti.track.min.x) / ti.track.width().max(1.0)).clamp(0.0, 1.0);
         let k_ms = (f * dur).round() as u64;
-        kept_to_source(k_ms, &cuts_snap, src_dur)
+        kept_to_source_segs(k_ms, ti.segs)
     };
     let (pressed, down, released, press_origin, latest_pos) = ui_input_ptr(&resp.ctx);
-    let hover_mode = hover.map(|hp| pick_drag_mode(hp, track, ed, kept_len));
+    let hover_mode = ti
+        .hover
+        .map(|hp| pick_drag_mode(hp, ti.track, ed, ti.segs, ti.kept_len));
     let on_handle = matches!(
         hover_mode,
         Some(DragMode::StartHandle | DragMode::EndHandle)
@@ -795,19 +797,19 @@ fn apply_timeline_input(
 
     // Drive handle & playhead dragging directly from raw primary pointer state so grip is never
     // lost if the cursor moves slightly outside the filmstrip or past a selection threshold.
-    if !blocked
+    if !ti.blocked
         && ed.drag_mode.is_none()
         && pressed
-        && let Some(origin) = press_origin.or(hover)
+        && let Some(origin) = press_origin.or(ti.hover)
         && Rect::from_min_max(
-            Pos2::new(track.min.x - HANDLE_W - 12.0, track.min.y - 22.0),
-            Pos2::new(track.max.x + HANDLE_W + 12.0, track.max.y + 6.0),
+            Pos2::new(ti.track.min.x - HANDLE_W - 12.0, ti.track.min.y - 22.0),
+            Pos2::new(ti.track.max.x + HANDLE_W + 12.0, ti.track.max.y + 6.0),
         )
         .contains(origin)
     {
-        let mode = pick_drag_mode(origin, track, ed, kept_len);
+        let mode = pick_drag_mode(origin, ti.track, ed, ti.segs, ti.kept_len);
         let click_on_cut =
-            hovered_cut.is_some() && !matches!(mode, DragMode::StartHandle | DragMode::EndHandle);
+            ti.hovered_cut.is_some() && !matches!(mode, DragMode::StartHandle | DragMode::EndHandle);
         if !click_on_cut {
             ed.drag_mode = Some(mode);
             ed.playing = false;
@@ -832,11 +834,12 @@ fn apply_timeline_input(
     if resp.clicked()
         && ed.drag_mode.is_none()
         && !on_handle
-        && let Some(idx) = hovered_cut
+        && let Some(idx) = ti.hovered_cut
     {
         out.restore_cut = Some(idx);
     }
-    let tip = hovered_cut
+    let tip = ti
+        .hovered_cut
         .filter(|_| ed.drag_mode.is_none() && !on_handle)
         .and_then(|idx| ed.cuts.get(idx))
         .map(|c| {
@@ -888,7 +891,9 @@ fn draw_snagit_timeline(ui: &mut egui::Ui, ed: &mut VideoEditor, blocked: bool) 
         Pos2::new(rect.min.x + HANDLE_W + 2.0, rect.min.y + 30.0),
         Pos2::new(rect.max.x - HANDLE_W - 2.0, rect.max.y - 6.0),
     );
-    let kept_len = kept_duration_ms(&ed.cuts, ed.duration_ms).max(1);
+    // Precompute kept segments once per frame instead of sorting cuts on every cell/handle.
+    let segs = kept_segments(&ed.cuts, ed.duration_ms);
+    let kept_len = kept_duration_segs(&segs).max(1);
     let dur = kept_len as f32;
     let x_for = |ms: u64| track.min.x + (ms.min(kept_len) as f32 / dur) * track.width();
     let p = ui.painter();
@@ -914,12 +919,23 @@ fn draw_snagit_timeline(ui: &mut egui::Ui, ed: &mut VideoEditor, blocked: bool) 
     }
 
     let hover = resp.hover_pos();
-    paint_filmstrip(p, track, ed, kept_len);
+    paint_filmstrip(p, track, ed, &segs, kept_len);
     let hovered_cut = paint_cut_seams(p, track, ed, kept_len, hover);
     // Apply pointer input before painting handles/playhead so the slider tracks the cursor on
     // the exact same frame with zero one-frame lag.
-    let (out, tip) = apply_timeline_input(&resp, ed, kept_len, track, hover, hovered_cut, blocked);
-    paint_handles(p, track, ed, kept_len, hover);
+    let (out, tip) = apply_timeline_input(
+        &resp,
+        ed,
+        &TimelineInput {
+            segs: &segs,
+            kept_len,
+            track,
+            hover,
+            hovered_cut,
+            blocked,
+        },
+    );
+    paint_handles(p, track, ed, &segs, kept_len, hover);
     if let Some(text) = tip {
         resp.on_hover_text(text);
     }
@@ -1242,8 +1258,8 @@ impl UiApp {
             .requested_ms
             .is_none_or(|r| r.abs_diff(want) >= 33);
         let upgrade_hi = self.video_editor.pending_hi_res && !dragging;
-        if self.video_editor.playing {
-            ctx.request_repaint_after(Duration::from_millis(33));
+        if self.video_editor.playing || dragging {
+            ctx.request_repaint_after(Duration::from_millis(16));
         }
         if let Some(ms) = play_at {
             let _ = self.session.dispatch(
@@ -1434,10 +1450,10 @@ impl UiApp {
                         "Fast copy",
                     );
                 });
-            let (label, color) = match &self.video_editor.ffmpeg {
-                Some(f) if f.source == FfmpegSource::Local => ("ffmpeg ok", theme::OK),
-                Some(_) => ("ffmpeg PATH", theme::OK),
-                None => ("ffmpeg missing", theme::WARN_TEXT),
+            let (label, color) = if self.session.services.video_trimmer.is_some() {
+                ("Native MP4", theme::OK)
+            } else {
+                ("Trimmer unavailable", theme::WARN_TEXT)
             };
             ui.label(egui::RichText::new(label).size(11.0).color(color));
         }
@@ -1452,10 +1468,10 @@ impl UiApp {
             self.export_mp4(&self.video_editor.path.clone());
             return;
         }
-        let Some(ff) = self.video_editor.ffmpeg.clone() else {
+        let Some(trimmer) = self.session.services.video_trimmer.clone() else {
             self.video_editor.message = Some((
                 true,
-                "ffmpeg.exe was not found next to screenit.exe or in PATH.".to_string(),
+                "Native video trimmer is unavailable on this platform.".to_string(),
             ));
             return;
         };
@@ -1487,11 +1503,10 @@ impl UiApp {
         self.video_editor.export_cuts_snapshot = self.video_editor.cuts.clone();
         self.video_editor.message = Some((false, "Exporting trimmed MP4...".to_string()));
         self.video_editor.job = Some(start_export(ExportRequest {
-            ffmpeg: ff.path,
+            trimmer,
             input: src,
             output: out,
             duration_ms: self.video_editor.duration_ms,
-            has_audio: self.video_editor.has_audio,
             cuts: self.video_editor.cuts.clone(),
             mode: self.video_editor.mode,
         }));
@@ -1515,13 +1530,7 @@ impl UiApp {
             .services
             .video
             .as_ref()
-            .and_then(|r| r.frame_at(path, ms).ok())
-            .or_else(|| {
-                self.video_editor
-                    .ffmpeg
-                    .as_ref()
-                    .and_then(|ff| extract_frame_png(&ff.path, path, ms, None).ok())
-            });
+            .and_then(|r| r.frame_at(path, ms).ok());
         let encoded = raster
             .and_then(|r| screenit_codecs::encode(&r, screenit_codecs::Format::Png, 100).ok());
         match encoded {

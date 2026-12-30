@@ -14,10 +14,10 @@ mod selection;
 mod settings_panel;
 mod theme;
 mod toast;
-mod trim_ffmpeg;
 mod tutor_panel;
 mod update_ui;
 mod video_editor;
+mod video_trim;
 mod video_worker;
 
 use icons::Icon;
@@ -251,6 +251,8 @@ pub struct UiApp {
     pub(crate) settings_draft: Option<(Instant, screenit_engine::settings::Settings)>,
     /// Center the window once sizing/un-maximizing/restore settles.
     center_pending: bool,
+    /// Frames remaining to maximize a workspace tab after enabling resizable/maximize chrome.
+    maximize_pending: u8,
     /// The dark title bar has been applied to the native window.
     framed: bool,
     quit: bool,
@@ -259,11 +261,6 @@ pub struct UiApp {
     pub(crate) win_langs: Option<Vec<String>>,
     pub(crate) llm_models: Vec<String>,
     pub(crate) llm_msg: String,
-    pub(crate) speech_msg: String,
-    /// A Whisper model download is running (shared background job).
-    pub(crate) model_dl: bool,
-    pub(crate) model_msg: String,
-    pub(crate) speech_rx: Option<Receiver<Result<usize, String>>>,
     pub(crate) llm_rx: Option<Receiver<Result<Vec<String>, String>>>,
     pub(crate) ocr_rx: Option<Receiver<Result<screenit_engine::OcrOutput, String>>>,
     /// A Hide secrets scan running on a worker thread.
@@ -306,11 +303,7 @@ impl UiApp {
             cursor: session.settings.recording.cursor,
             polish: false,
         };
-        let video_worker = video_worker::VideoWorker::new(
-            session.services.video.clone(),
-            trim_ffmpeg::find_ffmpeg().map(|f| f.path),
-            trim_ffmpeg::find_ffprobe(),
-        );
+        let video_worker = video_worker::VideoWorker::new(session.services.video.clone());
         let mut app = Self {
             session,
             events,
@@ -362,16 +355,13 @@ impl UiApp {
             last_export_dir: None,
             settings_draft: None,
             center_pending: false,
+            maximize_pending: 0,
             framed: false,
             quit: false,
             start_hidden: false,
             win_langs: None,
             llm_models: Vec::new(),
             llm_msg: String::new(),
-            speech_msg: String::new(),
-            model_dl: false,
-            model_msg: String::new(),
-            speech_rx: None,
             llm_rx: None,
             ocr_rx: None,
             secret_rx: None,
@@ -460,25 +450,21 @@ impl UiApp {
         self.apply_view_size(ctx);
     }
 
-    /// Keep one consistent window size across every workspace view (Editor, Library, Settings,
-    /// Tutorial, About). Switching between them never shrinks, grows, or force-maximizes.
+    /// Open every workspace tab (Editor, Library, Settings, Tutorial, About) maximized /
+    /// fullscreen, and keep it maximized when switching between tabs. Returning to Compact
+    /// restores the small launcher window centered on screen.
     fn size_for_new_view(&mut self, view: View, was_grow: bool) {
         let zoomed = screenit_platform::window::is_maximized();
         if view_can_grow(view) {
             self.view_goal = None;
+            self.center_pending = false;
             if was_grow {
                 return;
             }
-            let [w, h] = EDITOR_SIZE;
-            let (w, h) = screenit_platform::window::fit_points(w, h);
-            let _ = screenit_platform::window::set_client_size(w, h);
-            if !self.tray && self.saved_pos.is_none() {
-                self.center_pending = !screenit_platform::window::center_on_monitor(None);
-            } else {
-                self.center_pending = true;
-            }
+            self.maximize_pending = 20;
             return;
         }
+        self.maximize_pending = 0;
         if zoomed {
             screenit_platform::window::set_main_maximized(false);
         }
@@ -489,8 +475,24 @@ impl UiApp {
         let _ = screenit_platform::window::set_client_size(w, h);
     }
 
-    /// Apply `view_goal` once the window is no longer maximized.
+    /// Apply pending maximize (for workspace tabs) or `view_goal` (when returning to Compact).
     fn follow_view_goal(&mut self, ctx: &egui::Context) {
+        if self.maximize_pending > 0 && view_can_grow(self.view) {
+            if self.tray || screenit_platform::window::is_iconic() {
+                return;
+            }
+            if screenit_platform::window::is_maximized() {
+                self.maximize_pending = 0;
+                self.surface_pokes = 2;
+                return;
+            }
+            self.sync_maximize_button(ctx);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            screenit_platform::window::set_main_maximized(true);
+            self.maximize_pending = self.maximize_pending.saturating_sub(1);
+            ctx.request_repaint();
+            return;
+        }
         let Some((w, h, left)) = self.view_goal else {
             return;
         };
@@ -513,11 +515,10 @@ impl UiApp {
     }
 
     fn apply_view_size(&self, _ctx: &egui::Context) -> bool {
-        let [w, h] = if self.view == View::Compact {
-            COMPACT_SIZE
-        } else {
-            EDITOR_SIZE
-        };
+        if view_can_grow(self.view) {
+            return true;
+        }
+        let [w, h] = COMPACT_SIZE;
         // Sized from the window DPI. On a 125% display the point size was applied as
         // raw pixels and the last capture-bar buttons were clipped.
         screenit_platform::window::nudge_if_unscaled(w, h)
@@ -659,6 +660,17 @@ impl UiApp {
         };
         if self.view == View::Compact && zoomed {
             screenit_platform::window::set_main_maximized(false);
+        }
+        if view_can_grow(self.view) && self.maximize_pending > 0 {
+            self.center_pending = false;
+            self.sync_maximize_button(ctx);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            screenit_platform::window::set_main_maximized(true);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            screenit_platform::window::activate_main();
+            self.surface_pokes = 2;
+            return;
         }
         if self.center_pending && (!zoomed || self.view == View::Compact) {
             let [tw, th] = if self.view == View::Compact {
@@ -1221,9 +1233,6 @@ impl eframe::App for UiApp {
             ctx.request_repaint();
         }
         self.poll_ocr_jobs();
-        if self.model_dl {
-            self.poll_model_download(ctx);
-        }
         self.flush_settings_draft(ctx, self.view != View::Settings || self.quit);
         self.run_pending(ctx);
         self.drive_scroll(ctx);

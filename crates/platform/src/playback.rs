@@ -185,7 +185,7 @@ fn open_output(path: &Path, ms: u64) -> Result<Option<Output>, RecordError> {
     }))
 }
 
-fn open_audio(path: &Path) -> Result<Option<IMFSourceReader>, RecordError> {
+pub(crate) fn open_audio(path: &Path) -> Result<Option<IMFSourceReader>, RecordError> {
     let wide = wide_path(path);
     // SAFETY: the URL is a null-terminated path and the media type outlives SetCurrentMediaType,
     // which copies it.
@@ -273,7 +273,7 @@ pub(crate) fn decode_all(path: &Path) -> Result<Vec<i16>, RecordError> {
     Ok(out)
 }
 
-fn seek(reader: &IMFSourceReader, ms: u64) -> Result<(), RecordError> {
+pub(crate) fn seek(reader: &IMFSourceReader, ms: u64) -> Result<(), RecordError> {
     let hns = (ms.min(i64::MAX as u64 / 10_000) as i64).saturating_mul(10_000);
     // SAFETY: GUID_NULL selects 100-nanosecond presentation time; the PROPVARIANT is copied.
     unsafe {

@@ -351,10 +351,70 @@ pub struct VideoInfo {
 pub trait VideoReader: Send + Sync {
     fn probe(&self, path: &std::path::Path) -> Result<VideoInfo, RecordError>;
     fn frame_at(&self, path: &std::path::Path, ms: u64) -> Result<Raster, RecordError>;
+    /// Decode a frame scaled to fit within `max_w` pixels wide (avoids full-res copies during
+    /// scrubbing and thumbnail generation). Falls back to `frame_at`.
+    fn frame_at_scaled(
+        &self,
+        path: &std::path::Path,
+        ms: u64,
+        _max_w: u32,
+    ) -> Result<Raster, RecordError> {
+        self.frame_at(path, ms)
+    }
+    /// Extract up to `count` evenly spaced filmstrip thumbnails of width `<= max_w`.
+    fn filmstrip(
+        &self,
+        path: &std::path::Path,
+        count: usize,
+        max_w: u32,
+    ) -> Result<Vec<(usize, Raster)>, RecordError> {
+        let info = self.probe(path)?;
+        let count = count.clamp(1, 24);
+        let dur = info.duration_ms.max(1);
+        let mut out = Vec::with_capacity(count);
+        for i in 0..count {
+            let ms = dur.saturating_mul(i as u64) / (count as u64);
+            if let Ok(r) = self.frame_at_scaled(path, ms, max_w) {
+                out.push((i, r));
+            }
+        }
+        if out.is_empty() {
+            return Err(RecordError::Platform("no filmstrip frames decoded".into()));
+        }
+        Ok(out)
+    }
     /// The audio track as interleaved 48 kHz stereo 16-bit samples. Empty when there is none.
     fn audio_pcm(&self, _path: &std::path::Path) -> Result<Vec<i16>, RecordError> {
         Ok(Vec::new())
     }
+}
+
+/// One kept source range in milliseconds for multi-segment trimming.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrimSegment {
+    pub start_ms: u64,
+    pub end_ms: u64,
+}
+
+/// Multi-segment trim/cut export request executed natively by `VideoTrimmer`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrimRequest {
+    pub input: PathBuf,
+    pub output: PathBuf,
+    pub segments: Vec<TrimSegment>,
+    /// `true` re-encodes frame-accurately (H.264 + AAC); `false` copies compressed samples
+    /// starting at keyframes.
+    pub reencode: bool,
+}
+
+/// Native multi-segment video trimmer (Media Foundation in `screenit-platform`).
+pub trait VideoTrimmer: Send + Sync {
+    fn trim(
+        &self,
+        req: &TrimRequest,
+        cancel: &std::sync::atomic::AtomicBool,
+        progress: &dyn Fn(f32),
+    ) -> Result<RecordingResult, RecordError>;
 }
 
 /// Plays the audio track of a video while the UI shows the frames. A file with no audio track

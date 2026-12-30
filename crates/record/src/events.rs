@@ -65,7 +65,7 @@ impl EventLog {
     pub fn save(&self, video: &Path) -> Result<PathBuf, RecordError> {
         let p = Self::path_for(video);
         let text = serde_json::to_string(self).map_err(|e| RecordError::Platform(e.to_string()))?;
-        std::fs::write(&p, text).map_err(|e| RecordError::Platform(e.to_string()))?;
+        write_atomic(&p, text.as_bytes()).map_err(|e| RecordError::Platform(e.to_string()))?;
         Ok(p)
     }
 
@@ -107,6 +107,29 @@ fn is_modifier(vk: u8) -> bool {
 fn is_character(vk: u8) -> bool {
     matches!(vk,
         0x08 | 0x20 | 0x30..=0x39 | 0x41..=0x5A | 0x60..=0x6F | 0xBA..=0xC0 | 0xDB..=0xDF)
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    if let Some(dir) = path.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.{seq}.tmp", std::process::id()));
+    let tmp = PathBuf::from(tmp);
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Readable name of a key.

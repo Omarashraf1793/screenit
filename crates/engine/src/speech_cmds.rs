@@ -66,7 +66,8 @@ pub(crate) fn load_captions(video: &Path) -> Result<Vec<Line>, CommandError> {
 
 pub(crate) fn save_captions(video: &Path, lines: &[Line]) -> Result<(), CommandError> {
     let text = serde_json::to_string(&json!({ "lines": lines })).map_err(CommandError::failed)?;
-    std::fs::write(captions_path(video), text).map_err(CommandError::failed)
+    crate::settings::write_atomic(&captions_path(video), text.as_bytes())
+        .map_err(CommandError::failed)
 }
 
 pub(crate) fn video_path(a: &Args<'_>) -> Result<PathBuf, CommandError> {
@@ -268,12 +269,12 @@ fn transcribe(s: &mut Session, p: &Value) -> CmdResult {
             .transcribe(&wav, language.as_deref(), &cfg)
             .map_err(|e| TutorError::Record(e.to_string()))?;
         let text = serde_json::to_string(&t).map_err(|e| TutorError::Record(e.to_string()))?;
-        std::fs::write(transcript_path(&path), text)
+        crate::settings::write_atomic(&transcript_path(&path), text.as_bytes())
             .map_err(|e| TutorError::Record(e.to_string()))?;
         let lines = t.lines(42, 5000);
         let text = serde_json::to_string(&json!({ "lines": lines }))
             .map_err(|e| TutorError::Record(e.to_string()))?;
-        std::fs::write(captions_path(&path), text)
+        crate::settings::write_atomic(&captions_path(&path), text.as_bytes())
             .map_err(|e| TutorError::Record(e.to_string()))?;
         sh.set_progress(1, 1);
         Ok(json!({
@@ -351,7 +352,7 @@ fn captions_export(s: &mut Session, p: &Value) -> CmdResult {
     // UTF-8 with a byte order mark: the widest-supported form for Arabic text.
     let mut bytes = vec![0xEF, 0xBB, 0xBF];
     bytes.extend_from_slice(srt(&lines).as_bytes());
-    std::fs::write(&out, bytes).map_err(CommandError::failed)?;
+    crate::settings::write_atomic(&out, &bytes).map_err(CommandError::failed)?;
     Ok(json!({ "path": out, "count": lines.len() }))
 }
 

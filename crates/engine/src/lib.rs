@@ -115,6 +115,9 @@ pub struct Services {
     pub recorder: Option<RecorderFactory>,
     pub video: Option<Arc<dyn VideoReader>>,
     pub video_writer: Option<Arc<dyn screenit_record::VideoWriter>>,
+    pub video_trimmer: Option<Arc<dyn screenit_record::VideoTrimmer>>,
+    /// OS secret store (Windows Credential Manager) for API keys so they stay out of `settings.json`.
+    pub secrets: Option<Arc<dyn settings::SecretStore>>,
     /// Plays a recording's audio track in step with the in-app video transport.
     pub player: Option<Arc<dyn screenit_record::TrackPlayer>>,
     pub ocr: Option<Arc<dyn screenit_capture::Ocr>>,
@@ -151,6 +154,8 @@ impl Default for Services {
             recorder: None,
             video: None,
             video_writer: None,
+            video_trimmer: None,
+            secrets: None,
             player: None,
             ocr: None,
             llm: None,

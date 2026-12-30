@@ -9,10 +9,12 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOLDERID_Pictures, FileSaveDialog, IFileSaveDialog, IShellItem, KF_FLAG_DEFAULT,
-    SHCreateItemFromParsingName, SHGetKnownFolderPath, SIGDN_FILESYSPATH,
+    FDE_OVERWRITE_RESPONSE, FDE_SHAREVIOLATION_RESPONSE, FDEOR_DEFAULT, FDESVR_DEFAULT,
+    FOLDERID_Pictures, FileSaveDialog, IFileDialog, IFileDialogEvents, IFileDialogEvents_Impl,
+    IFileSaveDialog, IShellItem, KF_FLAG_DEFAULT, SHCreateItemFromParsingName,
+    SHGetKnownFolderPath, SIGDN_FILESYSPATH,
 };
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::{HSTRING, PCWSTR, Ref, Result as WinResult, implement};
 
 /// The Pictures known folder (e.g. `C:\Users\me\OneDrive\Pictures` when redirected).
 pub fn pictures_dir() -> Option<PathBuf> {
@@ -64,6 +66,74 @@ pub fn with_chosen_extension(path: PathBuf, pattern: &str) -> PathBuf {
     out
 }
 
+/// Keeps the Save As dialog's default extension and filename extension in sync when the user
+/// switches the file-type dropdown (`IFileDialogEvents::OnTypeChange`).
+#[implement(IFileDialogEvents)]
+struct SaveDialogEvents {
+    patterns: Vec<String>,
+}
+
+#[allow(non_snake_case)]
+impl IFileDialogEvents_Impl for SaveDialogEvents_Impl {
+    fn OnFileOk(&self, _pfd: Ref<'_, IFileDialog>) -> WinResult<()> {
+        Ok(())
+    }
+    fn OnFolderChanging(
+        &self,
+        _pfd: Ref<'_, IFileDialog>,
+        _psifolder: Ref<'_, IShellItem>,
+    ) -> WinResult<()> {
+        Ok(())
+    }
+    fn OnFolderChange(&self, _pfd: Ref<'_, IFileDialog>) -> WinResult<()> {
+        Ok(())
+    }
+    fn OnSelectionChange(&self, _pfd: Ref<'_, IFileDialog>) -> WinResult<()> {
+        Ok(())
+    }
+    fn OnShareViolation(
+        &self,
+        _pfd: Ref<'_, IFileDialog>,
+        _psi: Ref<'_, IShellItem>,
+    ) -> WinResult<FDE_SHAREVIOLATION_RESPONSE> {
+        Ok(FDESVR_DEFAULT)
+    }
+    fn OnTypeChange(&self, pfd: Ref<'_, IFileDialog>) -> WinResult<()> {
+        let Some(dlg) = pfd.as_ref() else {
+            return Ok(());
+        };
+        // SAFETY: `dlg` is a live COM interface owned by the modal dialog during the callback;
+        // returned CoTaskMem strings are copied and freed before returning.
+        unsafe {
+            let idx = dlg.GetFileTypeIndex().unwrap_or(1);
+            let Some(pattern) = self.patterns.get(idx.saturating_sub(1) as usize) else {
+                return Ok(());
+            };
+            if let Some(ext) = pattern_exts(pattern).first().copied() {
+                let ext_h = HSTRING::from(ext);
+                let _ = dlg.SetDefaultExtension(&ext_h);
+            }
+            if let Ok(pwstr) = dlg.GetFileName() {
+                let name = pwstr.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(pwstr.0 as *const _));
+                if !name.is_empty() {
+                    let updated = with_chosen_extension(PathBuf::from(name), pattern);
+                    let next = HSTRING::from(updated.as_os_str());
+                    let _ = dlg.SetFileName(&next);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn OnOverwrite(
+        &self,
+        _pfd: Ref<'_, IFileDialog>,
+        _psi: Ref<'_, IShellItem>,
+    ) -> WinResult<FDE_OVERWRITE_RESPONSE> {
+        Ok(FDEOR_DEFAULT)
+    }
+}
+
 /// Native Save As dialog. Each filter is (description, pattern), e.g. `("JPEG", "*.jpg;*.jpeg")`.
 /// The chosen filter's extension is added when the typed name does not already use one of them.
 /// Returns `None` when the user cancels, no filter is given, or the dialog cannot be shown.
@@ -88,6 +158,10 @@ pub fn save_dialog(
             pszSpec: PCWSTR(s.as_ptr()),
         })
         .collect();
+    let events: IFileDialogEvents = SaveDialogEvents {
+        patterns: filters.iter().map(|f| f.1.to_string()).collect(),
+    }
+    .into();
     // SAFETY: standard IFileSaveDialog usage; every string outlives the calls that borrow it and
     // the returned path string is copied before being freed.
     let chosen = unsafe {
@@ -102,7 +176,12 @@ pub fn save_dialog(
         if let Ok(folder) = SHCreateItemFromParsingName::<_, _, IShellItem>(&dir, None) {
             let _ = dlg.SetFolder(&folder);
         }
-        dlg.Show(owner).ok()?; // cancelled -> error
+        let cookie = dlg.Advise(&events).ok();
+        let shown = dlg.Show(owner);
+        if let Some(c) = cookie {
+            let _ = dlg.Unadvise(c);
+        }
+        shown.ok()?; // cancelled -> error
         let index = dlg.GetFileTypeIndex().unwrap_or(1);
         let item = dlg.GetResult().ok()?;
         let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;

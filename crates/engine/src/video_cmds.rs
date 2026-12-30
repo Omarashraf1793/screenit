@@ -230,7 +230,7 @@ fn gif(s: &mut Session, p: &Value) -> CmdResult {
         frames.push(f);
     }
     let bytes = codecs::encode_gif_animation(&frames, 1000 / fps).map_err(CommandError::failed)?;
-    std::fs::write(&out, &bytes).map_err(CommandError::failed)?;
+    crate::settings::write_atomic(&out, &bytes).map_err(CommandError::failed)?;
     Ok(json!({"path": out, "frames": frames.len(), "bytes": bytes.len()}))
 }
 

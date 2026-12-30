@@ -1,10 +1,8 @@
 //! Single background video worker so scrubbing, filmstrip thumbnails, probing and library
 //! previews never block the UI thread or flood the GPU with full-resolution uploads.
+//! Uses the injected native `VideoReader` (Media Foundation); zero external binaries.
 
-use crate::trim_ffmpeg::{
-    extract_filmstrip_batch, extract_frame_png, make_thumbnail, probe_with_ffprobe,
-    resize_max_width,
-};
+use crate::video_trim::{make_thumbnail, resize_max_width};
 use eframe::egui;
 use screenit_raster::Raster;
 use screenit_record::VideoReader;
@@ -61,8 +59,6 @@ struct SharedState {
     shutdown: bool,
     active_job_id: u64,
     reader: Option<Arc<dyn VideoReader>>,
-    ffmpeg: Option<PathBuf>,
-    ffprobe: Option<PathBuf>,
     ctx: Option<egui::Context>,
     seek: Option<SeekReq>,
     probe: Option<ProbeReq>,
@@ -104,17 +100,11 @@ pub(crate) struct VideoWorker {
 }
 
 impl VideoWorker {
-    pub(crate) fn new(
-        reader: Option<Arc<dyn VideoReader>>,
-        ffmpeg: Option<PathBuf>,
-        ffprobe: Option<PathBuf>,
-    ) -> Self {
+    pub(crate) fn new(reader: Option<Arc<dyn VideoReader>>) -> Self {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new((
             Mutex::new(SharedState {
                 reader,
-                ffmpeg,
-                ffprobe,
                 ..SharedState::default()
             }),
             Condvar::new(),
@@ -125,19 +115,6 @@ impl VideoWorker {
             .spawn(move || worker_loop(bg, tx))
             .ok();
         Self { shared, rx, thread }
-    }
-
-    pub(crate) fn set_tools(
-        &self,
-        ffmpeg: Option<PathBuf>,
-        ffprobe: Option<PathBuf>,
-        ctx: &egui::Context,
-    ) {
-        if let Ok(mut st) = self.shared.0.lock() {
-            st.ffmpeg = ffmpeg;
-            st.ffprobe = ffprobe;
-            st.ctx = Some(ctx.clone());
-        }
     }
 
     pub(crate) fn request_probe(&self, job_id: u64, path: PathBuf, ctx: &egui::Context) {
@@ -208,25 +185,12 @@ impl VideoWorker {
         if let Ok(mut st) = self.shared.0.lock() {
             st.ctx = Some(ctx.clone());
             st.thumbs.clear();
-            if st.ffmpeg.is_some() {
-                st.filmstrip_batch = Some(BatchFilmstripReq {
-                    job_id,
-                    path,
-                    duration_ms,
-                    count,
-                });
-            } else {
-                st.filmstrip_batch = None;
-                for i in 0..count {
-                    let ms = duration_ms.saturating_mul(i as u64) / (count as u64);
-                    st.thumbs.push_back(ThumbTask {
-                        job_id,
-                        path: path.clone(),
-                        index: i,
-                        ms,
-                    });
-                }
-            }
+            st.filmstrip_batch = Some(BatchFilmstripReq {
+                job_id,
+                path,
+                duration_ms,
+                count,
+            });
             self.shared.1.notify_one();
         }
     }
@@ -278,8 +242,6 @@ enum NextJob {
 
 struct Tools {
     reader: Option<Arc<dyn VideoReader>>,
-    ffmpeg: Option<PathBuf>,
-    ffprobe: Option<PathBuf>,
     ctx: Option<egui::Context>,
 }
 
@@ -311,8 +273,6 @@ fn next_job(shared: &(Mutex<SharedState>, Condvar)) -> Option<(NextJob, Tools)> 
 fn snap_tools(st: &SharedState) -> Tools {
     Tools {
         reader: st.reader.clone(),
-        ffmpeg: st.ffmpeg.clone(),
-        ffprobe: st.ffprobe.clone(),
         ctx: st.ctx.clone(),
     }
 }
@@ -359,15 +319,6 @@ fn handle_probe(req: &ProbeReq, tools: &Tools) -> WorkerMsg {
             has_audio: info.has_audio,
         };
     }
-    if let Some(ffprobe) = &tools.ffprobe
-        && let Some(info) = probe_with_ffprobe(ffprobe, &req.path)
-    {
-        return WorkerMsg::Probe {
-            job_id: req.job_id,
-            duration_ms: info.duration_ms,
-            has_audio: info.has_audio,
-        };
-    }
     WorkerMsg::Probe {
         job_id: req.job_id,
         duration_ms: 0,
@@ -376,15 +327,14 @@ fn handle_probe(req: &ProbeReq, tools: &Tools) -> WorkerMsg {
 }
 
 fn decode_video_frame(path: &Path, ms: u64, max_w: u32, tools: &Tools) -> Result<Raster, String> {
-    if let Some(reader) = &tools.reader
-        && let Ok(img) = reader.frame_at(path, ms)
-    {
-        return Ok(resize_max_width(img, max_w));
-    }
-    if let Some(ffmpeg) = &tools.ffmpeg {
-        return extract_frame_png(ffmpeg, path, ms, Some(max_w));
-    }
-    Err("Unable to decode frame (no video reader or ffmpeg.exe available).".to_string())
+    let reader = tools
+        .reader
+        .as_ref()
+        .ok_or_else(|| "Unable to decode frame (no video reader available).".to_string())?;
+    reader
+        .frame_at_scaled(path, ms, max_w)
+        .map(|img| resize_max_width(img, max_w))
+        .map_err(|e| e.to_string())
 }
 
 fn raster_to_color_image(img: &Raster) -> egui::ColorImage {
@@ -405,15 +355,10 @@ fn handle_seek(req: &SeekReq, tools: &Tools) -> WorkerMsg {
 }
 
 fn handle_batch_filmstrip(req: &BatchFilmstripReq, tools: &Tools) -> Option<WorkerMsg> {
-    let ffmpeg = tools.ffmpeg.as_ref()?;
-    let frames = extract_filmstrip_batch(
-        ffmpeg,
-        &req.path,
-        req.duration_ms,
-        req.count,
-        FILMSTRIP_THUMB_W,
-    )
-    .ok()?;
+    let reader = tools.reader.as_ref()?;
+    let frames = reader
+        .filmstrip(&req.path, req.count, FILMSTRIP_THUMB_W)
+        .ok()?;
     let images = frames
         .into_iter()
         .map(|(idx, r)| (idx, raster_to_color_image(&r)))

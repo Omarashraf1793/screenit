@@ -14,7 +14,6 @@ pub(crate) enum Tab {
     General,
     Recording,
     Ocr,
-    Speech,
     Privacy,
     Updates,
 }
@@ -201,7 +200,6 @@ impl UiApp {
                         (Tab::General, "settings.cat.general"),
                         (Tab::Recording, "settings.cat.recording"),
                         (Tab::Ocr, "settings.cat.ocr"),
-                        (Tab::Speech, "settings.cat.speech"),
                         (Tab::Privacy, "settings.cat.privacy"),
                         (Tab::Updates, "settings.cat.updates"),
                     ] {
@@ -245,7 +243,6 @@ impl UiApp {
                                 Tab::General => self.general_form(ui, &mut s),
                                 Tab::Recording => self.recording_form(ui, &mut s),
                                 Tab::Ocr => self.ocr_form(ui, &mut s),
-                                Tab::Speech => self.speech_form(ui, &mut s),
                                 Tab::Privacy => privacy_form(ui, &mut s),
                                 Tab::Updates => self.updates_form(ui, &mut s),
                             });
@@ -512,323 +509,95 @@ impl UiApp {
             self.status = "Could not open Windows language settings.".to_string();
         }
         ui.add_space(14.0);
-        ui.label(egui::RichText::new(t("ocr.server")).strong());
-        ui.add_space(4.0);
-        row(ui, &t("ocr.url"), |ui| {
-            // Left to right even in an Arabic layout: a URL is Latin, and a right-to-left
-            // row makes this field drop pasted text.
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add(egui::TextEdit::singleline(&mut o.llm_url).desired_width(320.0));
-                if ui.small_button(t("ocr.paste")).clicked()
-                    && let Some(text) = clipboard_text(self)
-                {
-                    o.llm_url = text;
-                }
-            });
-        });
-        row(ui, &t("ocr.model"), |ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut o.llm_model)
-                    .hint_text(t("ocr.model.hint"))
-                    .desired_width(320.0),
-            );
-        });
-        row(ui, &t("ocr.api_key"), |ui| {
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut o.llm_api_key)
-                        .password(true)
-                        .hint_text(t("ocr.api_key.hint"))
-                        .desired_width(320.0),
-                );
-                if ui.small_button(t("ocr.paste")).clicked()
-                    && let Some(text) = clipboard_text(self)
-                {
-                    o.llm_api_key = text;
-                }
-            });
-        });
-        row(ui, &t("ocr.timeout"), |ui| {
-            ui.add(
-                egui::DragValue::new(&mut o.llm_timeout_secs)
-                    .range(1..=600)
-                    .suffix(" s"),
-            );
-        });
-        let models = self.llm_models.clone();
-        if !models.is_empty() {
-            row(ui, &t("ocr.available"), |ui| {
-                egui::ComboBox::from_id_salt("llm_models")
-                    .selected_text(t("ocr.pick"))
-                    .show_ui(ui, |ui| {
-                        for m in &models {
-                            ui.selectable_value(&mut o.llm_model, m.clone(), m);
+        egui::CollapsingHeader::new(t("ocr.server"))
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.add_space(4.0);
+                row(ui, &t("ocr.url"), |ui| {
+                    // Left to right even in an Arabic layout: a URL is Latin, and a right-to-left
+                    // row makes this field drop pasted text.
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::TextEdit::singleline(&mut o.llm_url).desired_width(320.0));
+                        if ui.small_button(t("ocr.paste")).clicked()
+                            && let Some(text) = clipboard_text(self)
+                        {
+                            o.llm_url = text;
                         }
                     });
-            });
-        }
-        let url = o.llm_url.clone();
-        let model = o.llm_model.clone();
-        let timeout = o.llm_timeout_secs;
-        let api_key = o.llm_api_key.clone();
-        crate::h_row(ui, |ui| {
-            if ui
-                .add_enabled(self.llm_rx.is_none(), egui::Button::new(t("ocr.test")))
-                .clicked()
-                && let Some(llm) = self.session.services.llm.clone()
-            {
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.llm_rx = Some(rx);
-                self.llm_msg = t("ocr.connecting");
-                let ctx = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let cfg = screenit_capture::LlmConfig {
-                        url,
-                        model,
-                        api_key,
-                        timeout_secs: timeout.min(10),
-                    };
-                    let _ = tx.send(llm.models(&cfg).map_err(|e| e.to_string()));
-                    ctx.request_repaint();
                 });
-            }
-            ui.label(egui::RichText::new(&self.llm_msg).size(11.5).color(MUTED));
-        });
-    }
-
-    fn speech_form(&mut self, ui: &mut egui::Ui, s: &mut Settings) {
-        self.transcription_form(ui, s);
-        ui.add_space(6.0);
-        let sp = &mut s.speech;
-        ui.label(egui::RichText::new("Speech servers").strong());
-        ui.label(
-            egui::RichText::new(
-                "Local servers that speak the OpenAI audio API (whisper.cpp server, Speaches). \
-                 Used for subtitles, silence and filler cuts, and narration.",
-            )
-            .size(11.5)
-            .color(MUTED),
-        );
-        ui.add_space(4.0);
-        let field = |ui: &mut egui::Ui, label: &str, v: &mut String, hint: &str| {
-            row(ui, label, |ui| {
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                row(ui, &t("ocr.model"), |ui| {
                     ui.add(
-                        egui::TextEdit::singleline(v)
-                            .hint_text(hint)
+                        egui::TextEdit::singleline(&mut o.llm_model)
+                            .hint_text(t("ocr.model.hint"))
                             .desired_width(320.0),
                     );
                 });
-            });
-        };
-        field(
-            ui,
-            "Speech-to-text URL",
-            &mut sp.stt_url,
-            "empty = Windows recognizer, or http://localhost:8000/v1",
-        );
-        field(
-            ui,
-            "Speech-to-text model",
-            &mut sp.stt_model,
-            "e.g. whisper-1",
-        );
-        field(
-            ui,
-            "Spoken language",
-            &mut sp.stt_language,
-            "empty = detect, or en / ar",
-        );
-        field(
-            ui,
-            "Text-to-speech URL",
-            &mut sp.tts_url,
-            "empty or windows = Windows voice",
-        );
-        field(ui, "Text-to-speech model", &mut sp.tts_model, "e.g. tts-1");
-        field(ui, "Voice", &mut sp.tts_voice, "e.g. alloy");
-        row(ui, "API key", |ui| {
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut sp.api_key)
-                        .password(true)
-                        .hint_text("optional")
-                        .desired_width(320.0),
-                );
-            });
-        });
-        row(ui, "Timeout", |ui| {
-            ui.add(
-                egui::DragValue::new(&mut sp.timeout_secs)
-                    .range(1..=1800)
-                    .suffix(" s"),
-            );
-        });
-        let has_server = sp.has_stt_server();
-        let cfg = sp.stt_config();
-        crate::h_row(ui, |ui| {
-            if ui
-                .add_enabled(
-                    self.speech_rx.is_none() && has_server,
-                    egui::Button::new("Test connection"),
-                )
-                .clicked()
-                && let Some(llm) = self.session.services.llm.clone()
-            {
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.speech_rx = Some(rx);
-                self.speech_msg = t("ocr.connecting");
-                let ctx = ui.ctx().clone();
-                std::thread::spawn(move || {
-                    let cfg = screenit_capture::LlmConfig {
-                        url: cfg.url,
-                        model: cfg.model,
-                        api_key: cfg.api_key,
-                        timeout_secs: cfg.timeout_secs.min(10),
-                    };
-                    let _ = tx.send(llm.models(&cfg).map(|m| m.len()).map_err(|e| e.to_string()));
-                    ctx.request_repaint();
-                });
-            }
-            ui.label(
-                egui::RichText::new(&self.speech_msg)
-                    .size(11.5)
-                    .color(MUTED),
-            );
-        });
-    }
-
-    /// Which transcriber to use, and the built-in Whisper models.
-    fn transcription_form(&mut self, ui: &mut egui::Ui, s: &mut Settings) {
-        let sp = &mut s.speech;
-        ui.label(egui::RichText::new("Transcription").strong());
-        ui.label(
-            egui::RichText::new(
-                "Automatic uses the speech server when its URL is set, otherwise built-in Whisper \
-                 once a model is downloaded, otherwise the Windows recognizer.",
-            )
-            .size(11.5)
-            .color(MUTED),
-        );
-        ui.add_space(6.0);
-        row(ui, "Transcribe with", |ui| {
-            let items = opts(&[
-                ("auto", "Automatic".into()),
-                ("whisper", "Built-in Whisper (best, offline)".into()),
-                ("windows", "Windows recognizer (basic)".into()),
-                ("server", "Speech server (below)".into()),
-            ]);
-            combo(ui, "stt_engine", &mut sp.stt_engine, &items);
-        });
-        let models: Vec<(String, u64, String, bool)> = self
-            .session
-            .services
-            .stt_local
-            .as_ref()
-            .map(|l| l.models())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|m| (m.name, m.size_mb, m.note, m.installed))
-            .collect();
-        if models.is_empty() {
-            return;
-        }
-        row(ui, "Whisper model", |ui| {
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                let label = |m: &(String, u64, String, bool)| {
-                    format!(
-                        "{} - {} MB, {}{}",
-                        m.0,
-                        m.1,
-                        m.2,
-                        if m.3 { " (downloaded)" } else { "" }
-                    )
-                };
-                let cur = models
-                    .iter()
-                    .find(|m| m.0 == sp.whisper_model)
-                    .map_or_else(|| sp.whisper_model.clone(), label);
-                egui::ComboBox::from_id_salt("whisper_model")
-                    .selected_text(cur)
-                    .width(300.0)
-                    .show_ui(ui, |ui| {
-                        for m in &models {
-                            if ui
-                                .selectable_label(sp.whisper_model == m.0, label(m))
-                                .clicked()
-                            {
-                                sp.whisper_model = m.0.clone();
-                            }
+                row(ui, &t("ocr.api_key"), |ui| {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut o.llm_api_key)
+                                .password(true)
+                                .hint_text(t("ocr.api_key.hint"))
+                                .desired_width(320.0),
+                        );
+                        if ui.small_button(t("ocr.paste")).clicked()
+                            && let Some(text) = clipboard_text(self)
+                        {
+                            o.llm_api_key = text;
                         }
                     });
-                let have = models.iter().any(|m| m.0 == sp.whisper_model && m.3);
-                if !have
-                    && ui
-                        .add_enabled(!self.model_dl, egui::Button::new("Download"))
-                        .on_hover_text("One-time download from Hugging Face; then works offline")
+                });
+                row(ui, &t("ocr.timeout"), |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut o.llm_timeout_secs)
+                            .range(1..=600)
+                            .suffix(" s"),
+                    );
+                });
+                let models = self.llm_models.clone();
+                if !models.is_empty() {
+                    row(ui, &t("ocr.available"), |ui| {
+                        egui::ComboBox::from_id_salt("llm_models")
+                            .selected_text(t("ocr.pick"))
+                            .show_ui(ui, |ui| {
+                                for m in &models {
+                                    ui.selectable_value(&mut o.llm_model, m.clone(), m);
+                                }
+                            });
+                    });
+                }
+                let url = o.llm_url.clone();
+                let model = o.llm_model.clone();
+                let timeout = o.llm_timeout_secs;
+                let api_key = o.llm_api_key.clone();
+                crate::h_row(ui, |ui| {
+                    if ui
+                        .add_enabled(self.llm_rx.is_none(), egui::Button::new(t("ocr.test")))
                         .clicked()
-                {
-                    match self.session.dispatch(
-                        "speech.model.download",
-                        &json!({ "model": sp.whisper_model }),
-                    ) {
-                        Ok(_) => {
-                            self.model_dl = true;
-                            self.model_msg = format!("Downloading {}...", sp.whisper_model);
-                        }
-                        Err(e) => self.model_msg = e.to_string(),
+                        && let Some(llm) = self.session.services.llm.clone()
+                    {
+                        let (tx, rx) = std::sync::mpsc::channel();
+                        self.llm_rx = Some(rx);
+                        self.llm_msg = t("ocr.connecting");
+                        let ctx = ui.ctx().clone();
+                        std::thread::spawn(move || {
+                            let cfg = screenit_capture::LlmConfig {
+                                url,
+                                model,
+                                api_key,
+                                timeout_secs: timeout.min(10),
+                            };
+                            let _ = tx.send(llm.models(&cfg).map_err(|e| e.to_string()));
+                            ctx.request_repaint();
+                        });
                     }
-                }
-                if have && !self.model_dl {
-                    ui.label(egui::RichText::new("Ready").color(theme::OK));
-                }
+                    ui.label(egui::RichText::new(&self.llm_msg).size(11.5).color(MUTED));
+                });
             });
-        });
-        if !self.model_msg.is_empty() {
-            ui.label(egui::RichText::new(&self.model_msg).size(11.5).color(MUTED));
-        }
-    }
-
-    pub(crate) fn poll_model_download(&mut self, ctx: &egui::Context) {
-        ctx.request_repaint_after(std::time::Duration::from_millis(300));
-        let Ok(st) = self.session.dispatch("tutor.status", &json!({})) else {
-            return;
-        };
-        let is_ours = st["kind"].as_str() == Some("model_dl");
-        if st["running"].as_bool().unwrap_or(false) {
-            if !is_ours {
-                return;
-            }
-            let (d, t) = (
-                st["progress_done"].as_u64().unwrap_or(0),
-                st["progress_total"].as_u64().unwrap_or(0),
-            );
-            if t > 0 {
-                self.model_msg = format!("Downloading... {d} of {t} MB");
-            }
-            return;
-        }
-        self.model_dl = false;
-        if !is_ours {
-            return;
-        }
-        self.model_msg = match st["error"].as_str() {
-            Some(e) => format!("Download failed: {e}"),
-            None => "Downloaded. Transcribe now uses built-in Whisper.".into(),
-        };
     }
 
     /// Collect finished background jobs (connection test, OCR).
     pub(crate) fn poll_ocr_jobs(&mut self) {
-        if let Some(rx) = &self.speech_rx
-            && let Ok(r) = rx.try_recv()
-        {
-            self.speech_rx = None;
-            self.speech_msg = match r {
-                Ok(n) => tf("ocr.connected", &[("n", &n.to_string())]),
-                Err(e) => tf("ocr.failed", &[("error", &e)]),
-            };
-        }
         if let Some(rx) = &self.llm_rx
             && let Ok(r) = rx.try_recv()
         {

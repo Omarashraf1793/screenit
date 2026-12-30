@@ -512,7 +512,7 @@ fn save(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).map_err(CommandError::failed)?;
     }
-    std::fs::write(&path, text).map_err(CommandError::failed)?;
+    crate::settings::write_atomic(&path, text.as_bytes()).map_err(CommandError::failed)?;
     Ok(json!({"path": path}))
 }
 
@@ -723,7 +723,8 @@ fn perform_cmd(s: &mut Session, p: &Value) -> CmdResult {
         let sidecar = dir.join(format!("{name}.tutor.json"));
         let text =
             serde_json::to_string_pretty(&out).map_err(|e| TutorError::Record(e.to_string()))?;
-        std::fs::write(&sidecar, text).map_err(|e| TutorError::Record(e.to_string()))?;
+        crate::settings::write_atomic(&sidecar, text.as_bytes())
+            .map_err(|e| TutorError::Record(e.to_string()))?;
         queue_captures(sh, &out, &script.app.window_title);
         r?;
         Ok(json!({"takes": out.takes.len(), "performance": sidecar}))
@@ -858,7 +859,8 @@ fn produce(s: &mut Session, p: &Value) -> CmdResult {
         .map_err(TutorError::Record)?;
         let srt = out.with_extension("srt");
         if opts.captions {
-            std::fs::write(&srt, plan.srt()).map_err(|e| TutorError::Record(e.to_string()))?;
+            crate::settings::write_atomic(&srt, plan.srt().as_bytes())
+                .map_err(|e| TutorError::Record(e.to_string()))?;
         }
         queue_capture(
             sh,
@@ -1131,7 +1133,7 @@ fn write_script(path: &std::path::Path, script: &TutorialScript) -> TutorResult<
     {
         std::fs::create_dir_all(d).map_err(|e| TutorError::Script(e.to_string()))?;
     }
-    std::fs::write(path, text).map_err(|e| TutorError::Script(e.to_string()))
+    crate::settings::write_atomic(path, text.as_bytes()).map_err(|e| TutorError::Script(e.to_string()))
 }
 
 fn answer_cmd(s: &mut Session, p: &Value) -> CmdResult {
