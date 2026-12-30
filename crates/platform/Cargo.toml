@@ -16,6 +16,7 @@ screenit-tutor = { workspace = true }
 screenit-update = { workspace = true }
 windows-sys = { workspace = true }
 windows = { workspace = true }
+windows-core = "0.62"
 
 [dev-dependencies]
 screenit-codecs = { workspace = true }
