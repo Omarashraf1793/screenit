@@ -87,7 +87,7 @@ fn probe_fps(reader: &IMFSourceReader) -> u32 {
             })
     };
     let Some(p) = packed else { return 30 };
-    let (num, den) = ((p >> 32) as u64, p as u32 as u64);
+    let (num, den) = (p >> 32, p as u32 as u64);
     if num == 0 || den == 0 {
         return 30;
     }
