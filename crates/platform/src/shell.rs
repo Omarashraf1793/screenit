@@ -14,7 +14,7 @@ use windows::Win32::UI::Shell::{
     IFileSaveDialog, IShellItem, KF_FLAG_DEFAULT, SHCreateItemFromParsingName,
     SHGetKnownFolderPath, SIGDN_FILESYSPATH,
 };
-use windows::core::{HSTRING, PCWSTR, Ref, Result as WinResult, implement};
+use windows::core::{self as windows_core, HSTRING, PCWSTR, Ref, Result as WinResult, implement};
 
 /// The Pictures known folder (e.g. `C:\Users\me\OneDrive\Pictures` when redirected).
 pub fn pictures_dir() -> Option<PathBuf> {

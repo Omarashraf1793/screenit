@@ -803,10 +803,7 @@ mod tests {
                 Ok(())
             }
             fn delete(&self, key: &str) -> Result<(), String> {
-                self.0
-                    .lock()
-                    .map_err(|_| "poison".to_string())?
-                    .remove(key);
+                self.0.lock().map_err(|_| "poison".to_string())?.remove(key);
                 Ok(())
             }
         }

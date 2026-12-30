@@ -62,10 +62,7 @@ impl SecretStore for WinCredStore {
         }
         let mut target = target_name(key);
         let mut user = wide_nul("screenIt");
-        let mut blob: Vec<u8> = value
-            .encode_utf16()
-            .flat_map(u16::to_le_bytes)
-            .collect();
+        let mut blob: Vec<u8> = value.encode_utf16().flat_map(u16::to_le_bytes).collect();
         if blob.len() > MAX_SECRET_BYTES {
             return Err("credential exceeds maximum length".into());
         }

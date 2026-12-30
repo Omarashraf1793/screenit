@@ -255,16 +255,12 @@ pub(crate) fn start_export(req: ExportRequest) -> ExportJob {
             reencode: req.mode == ExportMode::Accurate,
         };
         let tx_p = tx.clone();
-        let res = req
-            .trimmer
-            .trim(&native_req, &cancel_bg, &|p| {
-                let _ = tx_p.send(ExportUpdate::Progress(p.clamp(0.0, 1.0)));
-            });
+        let res = req.trimmer.trim(&native_req, &cancel_bg, &|p| {
+            let _ = tx_p.send(ExportUpdate::Progress(p.clamp(0.0, 1.0)));
+        });
         match res {
             Ok(out) => {
-                let _ = tx.send(ExportUpdate::Done(
-                    out.path.to_string_lossy().into_owned(),
-                ));
+                let _ = tx.send(ExportUpdate::Done(out.path.to_string_lossy().into_owned()));
             }
             Err(_) if cancel_bg.load(Ordering::SeqCst) => {
                 let _ = tx.send(ExportUpdate::Cancelled);
@@ -301,7 +297,10 @@ mod tests {
         assert_eq!(kept_to_source(4_000, &cuts, 10_000), 9_000);
         assert_eq!(source_to_kept(3_500, &cuts, 10_000), 2_000);
         assert_eq!(source_to_kept(6_000, &cuts, 10_000), 3_000);
-        assert_eq!(cut_seam_positions(&cuts, 10_000), vec![(0, 2_000), (1, 4_000)]);
+        assert_eq!(
+            cut_seam_positions(&cuts, 10_000),
+            vec![(0, 2_000), (1, 4_000)]
+        );
     }
 
     #[test]

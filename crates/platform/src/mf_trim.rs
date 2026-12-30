@@ -109,7 +109,10 @@ fn probe_display_size(reader: &IMFSourceReader) -> Result<(u32, u32), RecordErro
 /// moves it into place on success.
 fn prepare_output(req: &TrimRequest) -> Result<(PathBuf, TempFile), RecordError> {
     if !req.input.is_file() {
-        return Err(err(format!("Input file not found: {}", req.input.display())));
+        return Err(err(format!(
+            "Input file not found: {}",
+            req.input.display()
+        )));
     }
     if same_path(&req.input, &req.output) {
         return Err(err(
@@ -281,7 +284,7 @@ impl AudioSlicer {
     }
 
     #[allow(clippy::cognitive_complexity)]
-fn read_more(&mut self) -> Result<bool, RecordError> {
+    fn read_more(&mut self) -> Result<bool, RecordError> {
         let ch = usize::from(CHANNELS);
         // SAFETY: reads decoded PCM from the owned audio source reader.
         let (flags, ts, sample) = unsafe {
@@ -333,15 +336,15 @@ fn read_more(&mut self) -> Result<bool, RecordError> {
                     };
                     let keep_end_frames = if end_ts > self.seg_end_hns {
                         ((self.seg_end_hns - ts) * i64::from(RATE) / 10_000_000)
-                            .clamp(skip_frames as i64, frames as i64) as usize
+                            .clamp(skip_frames as i64, frames as i64)
+                            as usize
                     } else {
                         frames
                     };
                     if keep_end_frames > skip_frames {
                         if self.next_src_hns.is_none() {
-                            let start_ts = ts.saturating_add(
-                                skip_frames as i64 * 10_000_000 / i64::from(RATE),
-                            );
+                            let start_ts = ts
+                                .saturating_add(skip_frames as i64 * 10_000_000 / i64::from(RATE));
                             self.next_src_hns = Some(start_ts.max(self.seg_start_hns));
                         }
                         self.pending
@@ -485,9 +488,7 @@ fn trim_accurate(
                 break;
             }
         }
-        if !emitted_any
-            && let Some((pre, _)) = hold_pre.take()
-        {
+        if !emitted_any && let Some((pre, _)) = hold_pre.take() {
             let out_ts = out_base_hns.max(last_ts + 1);
             let out_sample = mf::make_sample_sized(&pre, w, h, out_ts, seg_len_hns)?;
             // SAFETY: stream 0 exists and writer is active.

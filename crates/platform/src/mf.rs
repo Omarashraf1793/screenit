@@ -163,16 +163,9 @@ fn add_audio_stream(writer: &IMFSinkWriter) -> Result<u32, RecordError> {
         input
             .SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, RATE * block)
             .map_err(err)?;
-        let enc_attrs = encoder_params(cfg.fps, cfg.codec);
-        if writer
-            .SetInputMediaType(stream, &input, enc_attrs.as_ref())
-            .is_err()
-        {
-            writer
-                .SetInputMediaType(stream, &input, None)
-                .map_err(err)?;
-        }
-        tune_writer_codec(&writer, stream, cfg.fps, cfg.codec);
+        writer
+            .SetInputMediaType(stream, &input, None)
+            .map_err(err)?;
         Ok(stream)
     }
 }

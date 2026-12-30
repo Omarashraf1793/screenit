@@ -500,7 +500,13 @@ fn tick_step_ms(duration_ms: u64) -> u64 {
     120_000
 }
 
-fn paint_filmstrip(p: &egui::Painter, track: Rect, ed: &VideoEditor, segs: &[CutRange], kept_len: u64) {
+fn paint_filmstrip(
+    p: &egui::Painter,
+    track: Rect,
+    ed: &VideoEditor,
+    segs: &[CutRange],
+    kept_len: u64,
+) {
     p.rect_filled(track, 6.0, theme::BG);
     let n = ed.filmstrip.len().max(1);
     let cell_w = track.width() / n as f32;
@@ -808,8 +814,8 @@ fn apply_timeline_input(
         .contains(origin)
     {
         let mode = pick_drag_mode(origin, ti.track, ed, ti.segs, ti.kept_len);
-        let click_on_cut =
-            ti.hovered_cut.is_some() && !matches!(mode, DragMode::StartHandle | DragMode::EndHandle);
+        let click_on_cut = ti.hovered_cut.is_some()
+            && !matches!(mode, DragMode::StartHandle | DragMode::EndHandle);
         if !click_on_cut {
             ed.drag_mode = Some(mode);
             ed.playing = false;

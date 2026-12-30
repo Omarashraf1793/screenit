@@ -1133,7 +1133,8 @@ fn write_script(path: &std::path::Path, script: &TutorialScript) -> TutorResult<
     {
         std::fs::create_dir_all(d).map_err(|e| TutorError::Script(e.to_string()))?;
     }
-    crate::settings::write_atomic(path, text.as_bytes()).map_err(|e| TutorError::Script(e.to_string()))
+    crate::settings::write_atomic(path, text.as_bytes())
+        .map_err(|e| TutorError::Script(e.to_string()))
 }
 
 fn answer_cmd(s: &mut Session, p: &Value) -> CmdResult {
