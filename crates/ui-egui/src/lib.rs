@@ -1399,7 +1399,7 @@ impl UiApp {
             Some("save") => {
                 self.after_export_action = self.unsaved_action.take();
                 self.export_video_smart();
-                if self.video_editor.job.is_none() {
+                if !self.video_editor.is_exporting() {
                     self.after_export_action = None;
                 }
             }

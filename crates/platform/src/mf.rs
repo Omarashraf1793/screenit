@@ -374,7 +374,9 @@ fn make_writer(
             .checked_mul(4)
             .ok_or_else(|| err("video stride overflow"))?;
         // Positive default stride = top-down rows, the Raster layout.
-        input.SetUINT32(&MF_MT_DEFAULT_STRIDE, stride).map_err(err)?;
+        input
+            .SetUINT32(&MF_MT_DEFAULT_STRIDE, stride)
+            .map_err(err)?;
         writer
             .SetInputMediaType(stream, &input, None)
             .map_err(err)?;

@@ -209,7 +209,7 @@ impl UiApp {
             .map_err(|e| e.to_string())
     }
 
-    fn end_recording(&mut self, ctx: &egui::Context, keep: bool) {
+    pub(crate) fn end_recording(&mut self, ctx: &egui::Context, keep: bool) {
         let started = self
             .recording
             .as_ref()
@@ -243,8 +243,7 @@ impl UiApp {
                             "path": path,
                             "title": path,
                         });
-                        self.unsaved_action =
-                            Some(crate::UnsavedAction::OpenEntry(0, vec![entry]));
+                        self.unsaved_action = Some(crate::UnsavedAction::OpenEntry(0, vec![entry]));
                     } else {
                         self.open_video_in_editor(ctx, &path, Some(ms));
                     }
@@ -278,10 +277,14 @@ impl UiApp {
 
     /// Drive the countdown / recorder and show the floating toolbar. Called every frame.
     pub(crate) fn drive_recording(&mut self, ctx: &egui::Context) {
-        let Some(r) = &self.recording else {
-            return;
+        let (due, should_poll) = match &self.recording {
+            Some(r) => (
+                !r.waiting && r.countdown_end.is_some_and(|t| Instant::now() >= t),
+                r.last_poll.elapsed() >= Duration::from_millis(250),
+            ),
+            None => return,
         };
-        if !r.waiting && r.countdown_end.is_some_and(|t| Instant::now() >= t) {
+        if due {
             match self.start_recorder() {
                 Ok(()) => {
                     if let Some(r) = &mut self.recording {
@@ -304,7 +307,7 @@ impl UiApp {
                 }
             }
         }
-        let status = if r.last_poll.elapsed() >= Duration::from_millis(250) {
+        let status = if should_poll {
             self.session.dispatch("record.status", &json!({})).ok()
         } else {
             None

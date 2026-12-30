@@ -25,7 +25,9 @@ fn load(path: &str) -> Result<Raster, CommandError> {
     const MAX_BYTES: u64 = 128 * 1024 * 1024;
     let meta = std::fs::metadata(path).map_err(CommandError::failed)?;
     if meta.len() > MAX_BYTES {
-        return Err(CommandError::Failed("image file exceeds 128 MB limit".into()));
+        return Err(CommandError::Failed(
+            "image file exceeds 128 MB limit".into(),
+        ));
     }
     let bytes = std::fs::read(path).map_err(CommandError::failed)?;
     codecs::decode(&bytes).map_err(CommandError::failed)

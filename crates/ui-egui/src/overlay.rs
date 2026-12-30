@@ -190,7 +190,7 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
     };
     if enter {
         if ov.pick_mode == PickMode::Window
-            && let Some(w) = frozen.window_at(to_phys(pos)).ok().flatten()
+            && let Some(w) = window_at(ov.frozen.windows_snapshot(), to_phys(pos))
         {
             return Outcome::Pick(Selection::Window { id: w.id });
         }

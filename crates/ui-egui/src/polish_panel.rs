@@ -481,8 +481,7 @@ impl UiApp {
                             "path": v,
                             "title": v,
                         });
-                        self.unsaved_action =
-                            Some(crate::UnsavedAction::OpenEntry(0, vec![entry]));
+                        self.unsaved_action = Some(crate::UnsavedAction::OpenEntry(0, vec![entry]));
                     } else {
                         self.open_video_in_editor(ctx, &v, None);
                     }

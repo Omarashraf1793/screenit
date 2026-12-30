@@ -124,6 +124,10 @@ impl VideoEditor {
         !self.redo_stack.is_empty()
     }
 
+    pub(crate) fn is_exporting(&self) -> bool {
+        self.job.is_some()
+    }
+
     pub(crate) fn has_unsaved_edits(&self) -> bool {
         self.is_open() && !self.cuts.is_empty() && self.cuts != self.saved_cuts
     }
@@ -207,7 +211,11 @@ impl VideoEditor {
         self.close_with_worker(session, None);
     }
 
-    pub(crate) fn close_with_worker(&mut self, session: &mut Session, worker: Option<&VideoWorker>) {
+    pub(crate) fn close_with_worker(
+        &mut self,
+        session: &mut Session,
+        worker: Option<&VideoWorker>,
+    ) {
         if let Some(j) = self.job.take() {
             j.cancel();
         }
