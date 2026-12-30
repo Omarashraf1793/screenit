@@ -30,6 +30,7 @@ struct SeekReq {
     path: PathBuf,
     ms: u64,
     max_w: u32,
+    scrub: bool,
 }
 
 #[derive(Clone)]
@@ -190,6 +191,7 @@ impl VideoWorker {
         path: PathBuf,
         ms: u64,
         max_w: u32,
+        scrub: bool,
         ctx: &egui::Context,
     ) {
         if let Ok(mut st) = self.scrub.0.lock() {
@@ -199,6 +201,7 @@ impl VideoWorker {
                 path,
                 ms,
                 max_w,
+                scrub,
             });
             self.scrub.1.notify_one();
         }
@@ -398,13 +401,17 @@ fn decode_video_frame(
     path: &Path,
     ms: u64,
     max_w: u32,
+    scrub: bool,
     reader: Option<&Arc<dyn VideoReader>>,
 ) -> Result<Raster, String> {
     let reader =
         reader.ok_or_else(|| "Unable to decode frame (no video reader available).".to_string())?;
-    reader
-        .frame_at_scaled(path, ms, max_w)
-        .map(|img| resize_max_width(img, max_w))
+    let res = if scrub {
+        reader.frame_at_scrub(path, ms, max_w)
+    } else {
+        reader.frame_at_scaled(path, ms, max_w)
+    };
+    res.map(|img| resize_max_width(img, max_w))
         .map_err(|e| e.to_string())
 }
 
@@ -416,7 +423,7 @@ fn raster_to_color_image(img: &Raster) -> egui::ColorImage {
 }
 
 fn handle_seek(req: &SeekReq, reader: Option<&Arc<dyn VideoReader>>) -> WorkerMsg {
-    let image = decode_video_frame(&req.path, req.ms, req.max_w.max(320), reader)
+    let image = decode_video_frame(&req.path, req.ms, req.max_w.max(320), req.scrub, reader)
         .map(|r| raster_to_color_image(&r));
     WorkerMsg::Frame {
         job_id: req.job_id,
@@ -461,7 +468,7 @@ fn enqueue_fallback_thumbs(shared: &(Mutex<ThumbState>, Condvar), req: &BatchFil
 }
 
 fn handle_thumb(task: &ThumbTask, reader: Option<&Arc<dyn VideoReader>>) -> Option<WorkerMsg> {
-    let img = decode_video_frame(&task.path, task.ms, FILMSTRIP_THUMB_W, reader).ok()?;
+    let img = decode_video_frame(&task.path, task.ms, FILMSTRIP_THUMB_W, false, reader).ok()?;
     Some(WorkerMsg::Thumb {
         job_id: task.job_id,
         index: task.index,

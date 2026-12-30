@@ -361,6 +361,16 @@ pub trait VideoReader: Send + Sync {
     ) -> Result<Raster, RecordError> {
         self.frame_at(path, ms)
     }
+    /// Preview scrub decode: implementations may serve a nearby cached frame (within ~38 ms) and
+    /// warm neighboring frames in the GOP so dragging left and right stays responsive.
+    fn frame_at_scrub(
+        &self,
+        path: &std::path::Path,
+        ms: u64,
+        max_w: u32,
+    ) -> Result<Raster, RecordError> {
+        self.frame_at_scaled(path, ms, max_w)
+    }
     /// Extract up to `count` evenly spaced filmstrip thumbnails of width `<= max_w`.
     fn filmstrip(
         &self,

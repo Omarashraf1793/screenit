@@ -24,7 +24,7 @@ const FILMSTRIP_COUNT: usize = 16;
 const TIMELINE_H: f32 = 72.0;
 const HANDLE_W: f32 = 18.0;
 const HANDLE_PROTRUDE: f32 = 5.0;
-const DRAG_SEEK_MS: u64 = 33;
+const DRAG_SEEK_MS: u64 = 16;
 const MIN_SEL_MS: u64 = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -181,7 +181,7 @@ impl VideoEditor {
         self.requested_ms = Some(0);
         self.requested_hi_res = false;
         self.pending_hi_res = false;
-        worker.request_seek(self.job_id, p, 0, PREVIEW_DRAG_MAX_W, ctx);
+        worker.request_seek(self.job_id, p, 0, PREVIEW_DRAG_MAX_W, false, ctx);
         if known_duration_ms.is_some_and(|d| d > 1) {
             self.thumbs_requested = true;
             worker.request_filmstrip(
@@ -1069,6 +1069,7 @@ impl UiApp {
                 PathBuf::from(&self.video_editor.path),
                 self.video_editor.pos_ms,
                 PREVIEW_MAX_W,
+                false,
                 ctx,
             );
         }
@@ -1261,7 +1262,7 @@ impl UiApp {
         let stale = self
             .video_editor
             .requested_ms
-            .is_none_or(|r| r.abs_diff(want) >= 33);
+            .is_none_or(|r| r.abs_diff(want) >= if dragging { 16 } else { 33 });
         let upgrade_hi = self.video_editor.pending_hi_res && !dragging;
         if self.video_editor.playing || dragging {
             ctx.request_repaint_after(Duration::from_millis(16));
@@ -1297,6 +1298,7 @@ impl UiApp {
                 PathBuf::from(&self.video_editor.path),
                 want,
                 max_w,
+                dragging,
                 ctx,
             );
         }
