@@ -312,9 +312,15 @@ fn tune_writer_codec(writer: &IMFSinkWriter, stream: u32, fps: u32, codec: Codec
     let gop = (fps.saturating_mul(2)).clamp(30, 120);
     // SAFETY: queries optional ICodecAPI service on the configured video stream.
     unsafe {
-        let Ok(api) = writer.GetServiceForStream::<ICodecAPI>(stream, &GUID::zeroed()) else {
+        let mut ptr: *mut core::ffi::c_void = std::ptr::null_mut();
+        if writer
+            .GetServiceForStream(stream, &GUID::zeroed(), &ICodecAPI::IID, &mut ptr)
+            .is_err()
+            || ptr.is_null()
+        {
             return;
-        };
+        }
+        let api = ICodecAPI::from_raw(ptr);
         let mode = variant_u32(eAVEncCommonRateControlMode_Quality.0 as u32);
         let q = variant_u32(quality);
         let g = variant_u32(gop);
