@@ -1,7 +1,7 @@
 //! Scrolling capture from the UI: pick an area on the overlay, then take one
 //! `capture.scroll.step` per frame until the content stops moving, a page limit or Esc.
 
-use crate::{UiApp, View};
+use crate::UiApp;
 use eframe::egui;
 use screenit_capture::{FrozenScreen, Selection};
 use screenit_geom::Rect;
@@ -147,10 +147,8 @@ impl UiApp {
         match self.run("capture.scroll.finish", json!({"clipboard": clip})) {
             Some(v) => {
                 self.show_capture(&v);
-                self.fit = true;
                 if self.session.settings.opens_editor(None) {
-                    self.enter_view(ctx, View::Editor);
-                    self.restore_window(ctx);
+                    self.open_image_in_editor(ctx);
                 } else {
                     self.settle_after_capture();
                 }

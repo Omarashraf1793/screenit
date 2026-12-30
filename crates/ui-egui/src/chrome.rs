@@ -344,18 +344,8 @@ impl UiApp {
             if compact_action(ui, Icon::Clipboard, &t("bar.paste"), sz).clicked()
                 && self.run("capture.import.clipboard", json!({})).is_some()
             {
-                self.video_editor.close(&mut self.session);
-                self.reading = None;
-                self.selected = None;
-                self.editing = None;
-                self.sel_synced = None;
-                self.gesture = None;
-                self.drag = None;
-                self.pen.clear();
                 self.last_saved = None;
-                self.open_source_path = None;
-                self.fit = true;
-                self.enter_view(ctx, View::Editor);
+                self.open_image_in_editor(ctx);
             }
         });
     }

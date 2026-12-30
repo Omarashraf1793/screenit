@@ -137,6 +137,7 @@ pub(crate) enum UnsavedAction {
     QuitApp,
     CloseVideo,
     OpenEntry(u64, Vec<Value>),
+    ShowCapturedImage,
 }
 
 const COMPACT_SIZE: [f32; 2] = [590.0, 316.0];
@@ -415,6 +416,9 @@ impl UiApp {
         what: Pending,
         preset: Option<String>,
     ) {
+        if self.video_editor.is_open() {
+            self.video_editor.stop_audio(&mut self.session);
+        }
         // Move the editor off-screen (minimised windows stop receiving frames) so it is not in the shot.
         // A minimized window does not paint, so the capture screen is never built until the user
         // focuses the app. Show it without activating, then park it off-screen: it is out of the
@@ -722,16 +726,19 @@ impl UiApp {
         }
         self.pending = None;
         let mut show = true;
+        let mut captured = false;
         match what {
             Pending::Fullscreen => {
                 if let Some(v) = self.run("capture.fullscreen", json!({})) {
                     self.show_capture(&v);
+                    captured = true;
                 }
                 show = self.session.settings.opens_editor(None);
             }
             Pending::LastRegion => {
                 if let Some(v) = self.run("capture.last_region", json!({})) {
                     self.show_capture(&v);
+                    captured = true;
                     show = self.session.settings.opens_editor(None);
                 } else {
                     self.start_capture(ctx, Pending::Overlay, None);
@@ -749,6 +756,7 @@ impl UiApp {
                 show = self.session.settings.opens_editor(preset_open);
                 if let Some(v) = self.run("capture.preset.run", json!({"name": name})) {
                     self.show_capture(&v);
+                    captured = true;
                 }
             }
             Pending::Overlay
@@ -773,10 +781,11 @@ impl UiApp {
             },
         }
         if show {
-            if self.session.doc.is_some() && !what.is_overlay() {
-                self.enter_view(ctx, View::Editor);
+            if captured {
+                self.open_image_in_editor(ctx);
+            } else {
+                self.restore_window(ctx);
             }
-            self.restore_window(ctx);
         } else if !what.is_overlay() {
             self.settle_after_capture();
         }
@@ -845,8 +854,7 @@ impl UiApp {
             if let Some(v) = r {
                 self.show_capture(&v);
                 if self.session.settings.opens_editor(None) {
-                    self.enter_view(ctx, View::Editor);
-                    self.restore_window(ctx);
+                    self.open_image_in_editor(ctx);
                 } else {
                     self.settle_after_capture();
                 }
@@ -1046,12 +1054,40 @@ impl UiApp {
                 self.last_saved = Some(p.into());
             }
             None => {
+                self.last_saved = None;
                 self.status = screenit_i18n::tf(
                     "status.captured",
                     &[("w", &w.to_string()), ("h", &h.to_string())],
-                )
+                );
             }
         }
+    }
+
+    /// Leave video/text mode and show the newly captured or pasted image document in the editor.
+    /// If an open video has unsaved cuts, pause and ask before discarding them.
+    pub(crate) fn open_image_in_editor(&mut self, ctx: &egui::Context) {
+        if self.video_editor.has_unsaved_edits() {
+            self.unsaved_action = Some(UnsavedAction::ShowCapturedImage);
+            self.restore_window(ctx);
+            return;
+        }
+        self.show_image_doc(ctx);
+    }
+
+    /// Close any open video/text view, reset transient image-editor state, and show `session.doc`.
+    fn show_image_doc(&mut self, ctx: &egui::Context) {
+        self.video_editor.close(&mut self.session);
+        self.reading = None;
+        self.selected = None;
+        self.editing = None;
+        self.sel_synced = None;
+        self.gesture = None;
+        self.drag = None;
+        self.pen.clear();
+        self.open_source_path = None;
+        self.fit = true;
+        self.enter_view(ctx, View::Editor);
+        self.restore_window(ctx);
     }
 
     /// Report a written file with its full path and remember it for "Show in folder".
@@ -1381,6 +1417,7 @@ impl UiApp {
             UnsavedAction::OpenEntry(id, entries) => {
                 self.open_library_entry_now(id, &entries, ctx);
             }
+            UnsavedAction::ShowCapturedImage => self.show_image_doc(ctx),
         }
     }
 
