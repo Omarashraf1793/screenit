@@ -529,7 +529,7 @@ impl UiApp {
             self.export_video_smart();
         }
         if theme::pill(ui, Icon::Save, &t("top.export_frame"), false)
-            .on_hover_text(t("top.export_frame.tip"))
+            .on_hover_text("Save the current video frame as PNG")
             .clicked()
         {
             self.export_video_frame();
