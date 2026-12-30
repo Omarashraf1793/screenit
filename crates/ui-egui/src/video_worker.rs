@@ -284,8 +284,16 @@ enum NextThumb {
     LibThumb(LibThumbReq),
 }
 
-type ScrubJob = (NextScrub, Option<Arc<dyn VideoReader>>, Option<egui::Context>);
-type ThumbJob = (NextThumb, Option<Arc<dyn VideoReader>>, Option<egui::Context>);
+type ScrubJob = (
+    NextScrub,
+    Option<Arc<dyn VideoReader>>,
+    Option<egui::Context>,
+);
+type ThumbJob = (
+    NextThumb,
+    Option<Arc<dyn VideoReader>>,
+    Option<egui::Context>,
+);
 
 fn next_scrub(shared: &(Mutex<ScrubState>, Condvar)) -> Option<ScrubJob> {
     let mut st = shared.0.lock().ok()?;
