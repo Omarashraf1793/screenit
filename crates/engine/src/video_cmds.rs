@@ -30,7 +30,7 @@ fn even(v: u32) -> u32 {
     (v & !1).max(2)
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     if let (Ok(x), Ok(y)) = (a.canonicalize(), b.canonicalize()) {
         return x == y;
     }

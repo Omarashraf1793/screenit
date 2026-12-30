@@ -41,6 +41,7 @@ fn main() {
         }
     };
     diag::init(&dir, &args);
+    screenit_platform::update::cleanup_helpers();
     let services = screenit_platform::services();
     let mut session = Session::new(services);
     if let Ok(lib) = screenit_library::Library::open(&dir.join("library")) {
@@ -53,7 +54,14 @@ fn main() {
     if on != session.settings.general.start_with_windows {
         session.settings.general.start_with_windows = on;
     }
-    screenit_platform::autostart::refresh(on, session.settings.general.start_minimized);
+    let is_installed = std::env::current_exe().ok().is_some_and(|p| {
+        p.to_string_lossy()
+            .to_ascii_lowercase()
+            .contains("\\programs\\screenit\\")
+    });
+    if is_installed {
+        screenit_platform::autostart::refresh(on, session.settings.general.start_minimized);
+    }
     session.on_autostart = Some(std::sync::Arc::new(screenit_platform::autostart::set));
     let mut locale_dirs = Vec::new();
     if let Some(d) = std::env::current_exe()

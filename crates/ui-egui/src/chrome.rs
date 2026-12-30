@@ -8,7 +8,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use screenit_i18n::{t, tf};
 use serde_json::json;
 
-const GITHUB: &str = "https://github.com/Busbar2297/screenit";
+const GITHUB: &str = "https://github.com/Omarashraf1793/screenit";
 /// Same facts as ATTRIBUTION.md, written as sentences so the About page is readable.
 const CREDITS: &str = "\
 screenIt ships no third-party images, icons or sounds. Every icon is drawn in code, and the tray icon is generated when the app starts.
@@ -274,7 +274,12 @@ impl UiApp {
                 .color(MUTED),
         );
         ui.add_space(12.0);
-        let before = (self.rec_opts.mic, self.rec_opts.system);
+        let before = (
+            self.rec_opts.mic,
+            self.rec_opts.system,
+            self.rec_opts.webcam,
+            self.rec_opts.cursor,
+        );
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
             crate::recording::chip(ui, Icon::Mic, "Mic", &mut self.rec_opts.mic);
@@ -282,22 +287,35 @@ impl UiApp {
             crate::recording::chip(ui, Icon::Camera, "Webcam", &mut self.rec_opts.webcam);
             crate::recording::chip(ui, Icon::Cursor, "Cursor", &mut self.rec_opts.cursor);
         });
-        if (self.rec_opts.mic, self.rec_opts.system) != before {
+        if (
+            self.rec_opts.mic,
+            self.rec_opts.system,
+            self.rec_opts.webcam,
+            self.rec_opts.cursor,
+        ) != before
+        {
             let mut s = self.session.settings.clone();
             s.recording.microphone = self.rec_opts.mic;
             s.recording.system_audio = self.rec_opts.system;
+            s.recording.webcam = self.rec_opts.webcam;
+            s.recording.cursor = self.rec_opts.cursor;
             if let Err(e) = self.session.replace_settings(s) {
                 self.status = e.to_string();
             }
         }
         ui.add_space(8.0);
         let r = &self.session.settings.recording;
+        let out_label = if r.output == "native" {
+            t("rec.output.native")
+        } else {
+            r.output.clone()
+        };
         ui.label(
             egui::RichText::new(format!(
                 "{} · {} fps · {}",
                 r.codec.to_uppercase(),
                 r.fps,
-                r.output
+                out_label
             ))
             .size(11.5)
             .color(MUTED),
@@ -364,7 +382,9 @@ impl UiApp {
             {
                 self.start_capture(ctx, Pending::Overlay, None);
             }
-            if theme::icon_button(ui, Icon::Compact, &t("top.capture_bar"), false, 30.0).clicked() {
+            if theme::icon_button(ui, Icon::Compact, &t("top.capture_bar.tip"), false, 30.0)
+                .clicked()
+            {
                 self.enter_view(ctx, View::Compact);
             }
             separator(ui);
@@ -509,7 +529,7 @@ impl UiApp {
             self.export_video_smart();
         }
         if theme::pill(ui, Icon::Save, &t("top.export_frame"), false)
-            .on_hover_text(t("top.export.tip"))
+            .on_hover_text(t("top.export_frame.tip"))
             .clicked()
         {
             self.export_video_frame();
@@ -857,8 +877,10 @@ impl UiApp {
             ui.label(
                 egui::RichText::new(if i.text {
                     "Double-click the box to edit its text. Drag a handle to resize, the round handle to rotate."
-                } else {
+                } else if i.can_rotate {
                     "Drag to move. Drag a handle to resize, the round handle to rotate."
+                } else {
+                    "Drag to move. Drag a handle to resize."
                 })
                 .size(12.0)
                 .color(MUTED),
@@ -890,7 +912,7 @@ impl UiApp {
             self.zoom = 1.0;
             self.fit = false;
         }
-        if self.last_saved.is_some() {
+        if self.open_source_path.is_some() {
             ui.add_space(16.0);
             theme::caption(ui, "Capture");
             if theme::danger_pill(ui, Icon::Trash, "Delete Capture", true).clicked() {
@@ -916,6 +938,7 @@ impl UiApp {
                     self.recent_open = !self.recent_open;
                 }
                 if !self.video_editor.is_open()
+                    && self.reading.is_none()
                     && let Some(t) = &self.tex
                 {
                     let [w, h] = t.size();

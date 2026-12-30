@@ -508,18 +508,30 @@ pub(crate) fn extract_filmstrip_batch(
     if !status.success() {
         return Err(format_stderr(&stderr, status.code()));
     }
-    let mut out = Vec::with_capacity(count);
+    let mut found = Vec::with_capacity(count);
     for i in 0..count {
         let p = dir_path.join(format!("f_{:02}.jpg", i + 1));
         if let Ok(bytes) = std::fs::read(&p)
             && let Ok(raster) = screenit_codecs::decode(&bytes)
         {
-            out.push((i, raster));
+            found.push(raster);
         }
     }
-    if out.is_empty() {
+    if found.is_empty() {
         return Err("ffmpeg produced no filmstrip frames".to_string());
     }
+    // Distribute frames evenly across slots when a short clip emits fewer than `count` frames.
+    let n = found.len();
+    let out = if n == count {
+        found.into_iter().enumerate().collect()
+    } else {
+        (0..count)
+            .map(|slot| {
+                let idx = (slot * n) / count;
+                (slot, found[idx.min(n - 1)].clone())
+            })
+            .collect()
+    };
     Ok(out)
 }
 

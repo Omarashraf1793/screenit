@@ -53,6 +53,8 @@ pub struct RecordingSettings {
     pub output: String,
     pub microphone: bool,
     pub system_audio: bool,
+    pub webcam: bool,
+    pub cursor: bool,
 }
 
 impl Default for RecordingSettings {
@@ -63,6 +65,8 @@ impl Default for RecordingSettings {
             output: "native".into(),
             microphone: false,
             system_audio: false,
+            webcam: false,
+            cursor: true,
         }
     }
 }
@@ -294,10 +298,17 @@ impl Settings {
         {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
+        static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let text = serde_json::to_string_pretty(self)
             .map_err(|e| CommandError::Failed(format!("settings: {e}")))?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, text).map_err(io)?;
+        let seq = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!(".{}.{seq}.tmp", std::process::id()));
+        let tmp = std::path::PathBuf::from(tmp);
+        if let Err(e) = std::fs::write(&tmp, text) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(io(e));
+        }
         if let Err(e) = std::fs::rename(&tmp, path) {
             let _ = std::fs::remove_file(&tmp);
             return Err(io(e));
@@ -486,17 +497,26 @@ impl Session {
             next.general.start_with_windows,
             next.general.start_minimized,
         );
+        let prev = self.settings.clone();
+        self.settings = next;
+        self.apply_settings();
+        if let Err(e) = self.persist_settings() {
+            self.settings = prev;
+            self.apply_settings();
+            return Err(e);
+        }
         if old != new
             && let Some(hook) = self.on_autostart.clone()
             && !hook(new.0, new.1)
         {
+            self.settings = prev;
+            self.apply_settings();
+            let _ = self.persist_settings();
             return Err(CommandError::Failed(
                 "could not update the Windows startup entry".into(),
             ));
         }
-        self.settings = next;
-        self.apply_settings();
-        self.persist_settings()
+        Ok(())
     }
 
     /// Replace all settings at once (the Settings form); invalid input is rejected.

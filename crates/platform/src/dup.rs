@@ -196,7 +196,7 @@ impl Output {
                             return None; // HDR: leave it to GDI
                         }
                         if d.Width != live.width || d.Height != live.height {
-                            return Some(false); // transient mode change; handled below via Lost
+                            return None; // force reopen via Unsupported/Lost path
                         }
                         live.context.CopyResource(&live.staging, &tex);
                         Some(true)
@@ -223,39 +223,43 @@ impl Output {
                 .Map(&live.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .map_err(|_| Failure::Other)?;
             let pitch = mapped.RowPitch as usize;
-            let total = pitch.saturating_mul(live.height as usize);
-            let result = if mapped.pData.is_null() || pitch < live.width as usize * 4 {
-                Err(Failure::Other)
-            } else {
-                let all = std::slice::from_raw_parts(mapped.pData as *const u8, total);
-                let (w, h) = (rect.w as usize, rect.h as usize);
-                let total_bytes = w.checked_mul(h).and_then(|p| p.checked_mul(4));
-                let mut rgba = Vec::new();
-                if let Some(tb) = total_bytes
-                    && rgba.try_reserve_exact(tb).is_ok()
-                {
-                    let mut ok = true;
-                    for row in 0..h {
-                        let at = (y0 as usize + row) * pitch + x0 as usize * 4;
-                        match all.get(at..at + w * 4) {
-                            Some(line) => {
-                                for px in line.chunks_exact(4) {
-                                    rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+            let total = pitch.checked_mul(live.height as usize);
+            let result = match total {
+                None => Err(Failure::Other),
+                Some(_) if mapped.pData.is_null() || pitch < live.width as usize * 4 => {
+                    Err(Failure::Other)
+                }
+                Some(total) => {
+                    let all = std::slice::from_raw_parts(mapped.pData as *const u8, total);
+                    let (w, h) = (rect.w as usize, rect.h as usize);
+                    let total_bytes = w.checked_mul(h).and_then(|p| p.checked_mul(4));
+                    let mut rgba = Vec::new();
+                    if let Some(tb) = total_bytes
+                        && rgba.try_reserve_exact(tb).is_ok()
+                    {
+                        let mut ok = true;
+                        for row in 0..h {
+                            let at = (y0 as usize + row) * pitch + x0 as usize * 4;
+                            match all.get(at..at + w * 4) {
+                                Some(line) => {
+                                    for px in line.chunks_exact(4) {
+                                        rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                                    }
+                                }
+                                None => {
+                                    ok = false;
+                                    break;
                                 }
                             }
-                            None => {
-                                ok = false;
-                                break;
-                            }
                         }
-                    }
-                    if ok {
-                        Raster::from_rgba(rect.w, rect.h, rgba).map_err(|_| Failure::Other)
+                        if ok {
+                            Raster::from_rgba(rect.w, rect.h, rgba).map_err(|_| Failure::Other)
+                        } else {
+                            Err(Failure::Other)
+                        }
                     } else {
                         Err(Failure::Other)
                     }
-                } else {
-                    Err(Failure::Other)
                 }
             };
             live.context.Unmap(&live.staging, 0);
@@ -332,8 +336,8 @@ impl Duplicator {
                 Some(r)
             }
             Err(Failure::Lost) => {
-                out.live = None; // reopen on the next call
-                out.failures += 1;
+                // Transient mode change / UAC / lock: reopen cleanly without permanently disabling.
+                out.live = None;
                 None
             }
             Err(Failure::Unsupported) => {

@@ -133,8 +133,8 @@ fn add_audio_stream(writer: &IMFSinkWriter) -> Result<u32, RecordError> {
             .map_err(err)?;
         out.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, u32::from(CHANNELS))
             .map_err(err)?;
-        // 24000 bytes/s = 192 kbit/s, one of the rates the AAC encoder accepts.
-        out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 24_000)
+        // 16000 bytes/s = 128 kbit/s AAC (33% smaller audio files, clear speech/UI sounds).
+        out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 16_000)
             .map_err(err)?;
         let stream = writer.AddStream(&out).map_err(err)?;
         let input = MFCreateMediaType().map_err(err)?;
@@ -287,19 +287,16 @@ fn h264_level(w: u32, h: u32, fps: u32) -> u32 {
         .map_or(62, |l| l.0)
 }
 
-/// Writer for the frame size. Above 1080p the software encoder struggles to keep up, so a
-/// hardware encoder is tried first; any failure falls back to the software encoder.
+/// Try a hardware encoder first (NVENC/QSV/AMF) at every resolution for lower CPU usage and
+/// smaller/faster output; fall back cleanly to software if hardware init fails.
 fn open_writer(
     cfg: &RecordConfig,
     w: u32,
     h: u32,
     audio: bool,
 ) -> Result<(IMFSinkWriter, Option<u32>), RecordError> {
-    if u64::from(w) * u64::from(h) > 1920 * 1088 {
-        match make_writer(cfg, w, h, audio, true) {
-            Ok(v) => return Ok(v),
-            Err(e) => eprintln!("hardware encoder unavailable ({e}); using software"),
-        }
+    if let Ok(v) = make_writer(cfg, w, h, audio, true) {
+        return Ok(v);
     }
     // A failed hardware attempt can hold the output file for a moment: retry a few times.
     let mut last = err("no attempt");
@@ -373,8 +370,11 @@ fn make_writer(
         set_size(&input, &MF_MT_FRAME_SIZE, w, h).map_err(err)?;
         set_size(&input, &MF_MT_FRAME_RATE, cfg.fps, 1).map_err(err)?;
         set_size(&input, &MF_MT_PIXEL_ASPECT_RATIO, 1, 1).map_err(err)?;
+        let stride = w
+            .checked_mul(4)
+            .ok_or_else(|| err("video stride overflow"))?;
         // Positive default stride = top-down rows, the Raster layout.
-        input.SetUINT32(&MF_MT_DEFAULT_STRIDE, w * 4).map_err(err)?;
+        input.SetUINT32(&MF_MT_DEFAULT_STRIDE, stride).map_err(err)?;
         writer
             .SetInputMediaType(stream, &input, None)
             .map_err(err)?;
@@ -575,7 +575,11 @@ fn run_capture(
             next = now;
         }
         if let Some(a) = &mut audio {
-            if let Err(e) = a.pump(&writer, (now - start - paused_total).as_millis() as u64) {
+            let media_ms = now
+                .saturating_duration_since(start)
+                .saturating_sub(paused_total)
+                .as_millis() as u64;
+            if let Err(e) = a.pump(&writer, media_ms) {
                 drop(tx);
                 let _ = video.join();
                 return Err(e);
@@ -606,7 +610,10 @@ fn run_capture(
         if frame.width() != sw || frame.height() != sh {
             continue; // region partly off-screen this tick
         }
-        let t_ms = (now - start - paused_total).as_millis() as u64;
+        let t_ms = now
+            .saturating_duration_since(start)
+            .saturating_sub(paused_total)
+            .as_millis() as u64;
         let cursor = screen.cursor();
         if let Some(sm) = &mut sampler {
             let sample = screenit_record::events::InputSample {
@@ -665,6 +672,11 @@ fn run_capture(
         let tail = a.mixer.flush(elapsed.as_millis() as u64);
         a.write(&writer, tail)?;
     }
+    if frames == 0 {
+        drop(writer);
+        let _ = std::fs::remove_file(&cfg.output);
+        return Err(err("no video frames were captured"));
+    }
     // SAFETY: finalise writes the moov atom; required for a playable MP4.
     unsafe { writer.Finalize().map_err(err)? };
     if let Some(sm) = sampler {
@@ -700,8 +712,21 @@ impl Recorder for MfRecorder {
         self.worker = Some(std::thread::spawn(move || {
             run_capture(screen, cfg, shared, webcam, tx)
         }));
-        rx.recv_timeout(Duration::from_secs(20))
-            .map_err(|_| err("recorder did not start"))?
+        match rx.recv_timeout(Duration::from_secs(20)) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => {
+                self.shared.stop.store(true, Ordering::SeqCst);
+                if let Some(w) = self.worker.take() {
+                    let _ = w.join();
+                }
+                Err(e)
+            }
+            Err(_) => {
+                self.shared.stop.store(true, Ordering::SeqCst);
+                self.worker.take();
+                Err(err("recorder did not start"))
+            }
+        }
     }
 
     fn attach_webcam(
@@ -742,6 +767,15 @@ impl Recorder for MfRecorder {
         self.shared.stop.store(true, Ordering::SeqCst);
         let worker = self.worker.take().ok_or_else(|| err("not recording"))?;
         worker.join().map_err(|_| err("recorder thread panicked"))?
+    }
+}
+
+impl Drop for MfRecorder {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 

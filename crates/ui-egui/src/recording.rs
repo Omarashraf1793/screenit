@@ -77,6 +77,7 @@ pub(crate) struct RecUi {
     elapsed_ms: u64,
     cam_tex: Option<egui::TextureHandle>,
     cam_at: Instant,
+    last_poll: Instant,
     excluded: bool,
     frame_excluded: bool,
 }
@@ -177,6 +178,7 @@ impl UiApp {
             elapsed_ms: 0,
             cam_tex: None,
             cam_at: Instant::now(),
+            last_poll: Instant::now(),
             excluded: false,
             frame_excluded: false,
         });
@@ -232,10 +234,20 @@ impl UiApp {
                         ""
                     };
                     self.last_saved = None;
-                    self.thumbs.clear();
-                    self.thumb_pending.clear();
+                    self.lib_cache.2 = None;
                     self.recent_cache.1 = None;
-                    self.open_video_in_editor(ctx, &path, Some(ms));
+                    if self.video_editor.has_unsaved_edits() {
+                        let entry = json!({
+                            "id": 0,
+                            "kind": "video",
+                            "path": path,
+                            "title": path,
+                        });
+                        self.unsaved_action =
+                            Some(crate::UnsavedAction::OpenEntry(0, vec![entry]));
+                    } else {
+                        self.open_video_in_editor(ctx, &path, Some(ms));
+                    }
                     self.status = format!(
                         "Recorded {}{audio} — cut with handles, Export MP4 to save",
                         fmt_time(ms)
@@ -277,6 +289,11 @@ impl UiApp {
                     }
                 }
                 Err(e) => {
+                    if let Some(r) = &mut self.recording {
+                        let p = r.output.clone();
+                        let _ = std::fs::remove_file(format!("{p}.events.json"));
+                        let _ = std::fs::remove_file(p);
+                    }
                     self.recording = None;
                     self.status = format!("Could not start recording: {e}");
                     if let Some(cam) = &self.session.services.camera {
@@ -287,12 +304,17 @@ impl UiApp {
                 }
             }
         }
-        let status = self.session.dispatch("record.status", &json!({})).ok();
+        let status = if r.last_poll.elapsed() >= Duration::from_millis(250) {
+            self.session.dispatch("record.status", &json!({})).ok()
+        } else {
+            None
+        };
         let cam = self.session.services.camera.clone();
         let Some(r) = &mut self.recording else {
             return;
         };
         if let Some(s) = status {
+            r.last_poll = Instant::now();
             r.elapsed_ms = s["elapsed_ms"].as_u64().unwrap_or(r.elapsed_ms);
             r.paused = s["state"].as_str() == Some("paused");
         }

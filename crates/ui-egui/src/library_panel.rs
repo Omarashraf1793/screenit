@@ -64,6 +64,9 @@ impl UiApp {
             self.store_thumb(id, None);
             return;
         };
+        if !std::path::Path::new(p).exists() {
+            return;
+        }
         let is_video = e["kind"].as_str() == Some("video");
         if self.video_worker.request_lib_thumb(
             LibThumbReq {
@@ -91,34 +94,37 @@ impl UiApp {
 
     /// Full library view: captures grouped by day, newest first, with async thumbnails.
     pub(crate) fn library_view(&mut self, ui: &mut egui::Ui) {
+        let cache_key = format!("{}\0{}", self.lib_query, self.lib_kind);
         let stale = self.lib_cache.0 != self.doc_rev
-            || self.lib_cache.1 != self.lib_query
+            || self.lib_cache.1 != cache_key
             || self
                 .lib_cache
                 .2
                 .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(1500));
         if stale {
-            let params = if self.lib_query.is_empty() {
-                json!({})
-            } else {
-                json!({"text": self.lib_query})
-            };
+            let mut params = serde_json::Map::new();
+            if !self.lib_query.is_empty() {
+                params.insert("text".into(), json!(self.lib_query));
+            }
+            if !self.lib_kind.is_empty() {
+                params.insert("kind".into(), json!(self.lib_kind));
+            }
             let fresh = self
                 .session
-                .dispatch("library.list", &params)
+                .dispatch("library.list", &Value::Object(params))
                 .ok()
                 .and_then(|v| v.get("entries").cloned())
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default();
             self.lib_cache = (
                 self.doc_rev,
-                self.lib_query.clone(),
+                cache_key,
                 Some(std::time::Instant::now()),
                 fresh,
             );
         }
         let entries = self.lib_cache.3.clone();
-        ui.horizontal(|ui| {
+        crate::h_row(ui, |ui| {
             ui.label(
                 egui::RichText::new(screenit_i18n::t("lib.title"))
                     .size(22.0)
@@ -132,7 +138,7 @@ impl UiApp {
                 .size(13.0)
                 .color(theme::MUTED),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(crate::far_layout(), |ui| {
                 egui::Frame::default()
                     .fill(theme::SURFACE)
                     .stroke(egui::Stroke::new(1.0, theme::BORDER))
@@ -147,11 +153,31 @@ impl UiApp {
                                 egui::TextEdit::singleline(&mut self.lib_query)
                                     .hint_text(screenit_i18n::t("lib.search"))
                                     .frame(egui::Frame::NONE)
-                                    .desired_width(240.0),
+                                    .desired_width(220.0),
                             );
+                            if !self.lib_query.is_empty()
+                                && theme::icon_button(ui, Icon::Close, "Clear search", false, 18.0)
+                                    .clicked()
+                            {
+                                self.lib_query.clear();
+                            }
                         });
                     });
             });
+        });
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (kind, label) in [
+                ("", "All"),
+                ("image", "Images"),
+                ("video", "Videos"),
+                ("text", "Text"),
+            ] {
+                if theme::tab_pill(ui, Icon::Library, label, self.lib_kind == kind).clicked() {
+                    self.lib_kind = kind;
+                }
+            }
         });
         ui.add_space(10.0);
         if entries.is_empty() {
@@ -244,12 +270,6 @@ impl UiApp {
                                     }
                                     resp.context_menu(|ui| {
                                         ui.set_min_width(170.0);
-                                        if e["kind"].as_str() == Some("video")
-                                            && ui.button("Open & Trim").clicked()
-                                        {
-                                            action = Some(("open", id));
-                                            ui.close();
-                                        }
                                         if ui.button(screenit_i18n::t("lib.copy")).clicked() {
                                             action = Some(("copy", id));
                                             ui.close();
@@ -261,7 +281,7 @@ impl UiApp {
                                         if ui
                                             .button(
                                                 egui::RichText::new("Delete...")
-                                                    .color(theme::DANGER_HOVER),
+                                                    .color(theme::DANGER_TEXT),
                                             )
                                             .clicked()
                                         {
@@ -364,14 +384,12 @@ impl UiApp {
             self.open_source_path
                 .as_deref()
                 .is_some_and(|l| same_path_str(&l.to_string_lossy(), p))
-                || self
-                    .last_saved
-                    .as_deref()
-                    .is_some_and(|l| same_path_str(&l.to_string_lossy(), p))
         });
         if matches_video {
             // Release any open media handle before removing the file on Windows.
-            self.video_editor.close(&mut self.session);
+            self.video_editor
+                .close_with_worker(&mut self.session, Some(&self.video_worker));
+            self.open_source_path = None;
         }
         self.thumbs.remove(&id);
         self.thumb_order.retain(|&x| x != id);
@@ -403,7 +421,9 @@ impl UiApp {
                 .find(|e| e["id"].as_u64() == Some(id))
                 .is_some_and(|e| {
                     e["kind"].as_str() == Some("video")
-                        && e["path"].as_str() == Some(&self.video_editor.path)
+                        && e["path"]
+                            .as_str()
+                            .is_some_and(|p| same_path_str(p, &self.video_editor.path))
                 });
             if !same_video {
                 self.unsaved_action = Some(crate::UnsavedAction::OpenEntry(id, entries.to_vec()));
@@ -520,6 +540,18 @@ impl UiApp {
                 r,
                 egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
                 egui::Color32::WHITE,
+            );
+        } else if e["kind"].as_str() != Some("text")
+            && e["path"]
+                .as_str()
+                .is_some_and(|path| !std::path::Path::new(path).exists())
+        {
+            p.text(
+                thumb.center(),
+                egui::Align2::CENTER_CENTER,
+                "Missing file",
+                egui::FontId::proportional(11.5),
+                theme::DANGER_TEXT,
             );
         }
         if e["kind"].as_str() == Some("text") {

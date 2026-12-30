@@ -29,7 +29,7 @@ fn render_object(r: &mut Raster, o: &Object) {
             }
         }
         ObjectKind::Highlight { rect } => {
-            let c = if o.style.stroke.0[3] == 255 {
+            let c = if o.style.stroke.0[3] > 0 {
                 o.style.stroke
             } else {
                 Color::YELLOW

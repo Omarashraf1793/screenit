@@ -215,9 +215,8 @@ pub struct UiApp {
     tray_background: bool,
     /// Size (points) a just-opened fixed view should have, and how many frames to keep trying.
     view_goal: Option<(f32, f32, u8)>,
-    /// Frames left to keep asking for a maximized library window.
-    max_goal: u8,
     lib_query: String,
+    pub(crate) lib_kind: &'static str,
     pub(crate) lib_cache: (u64, String, Option<Instant>, Vec<Value>),
     pub(crate) thumbs: HashMap<u64, Option<egui::TextureHandle>>,
     pub(crate) thumb_order: std::collections::VecDeque<u64>,
@@ -226,6 +225,7 @@ pub struct UiApp {
     pub(crate) recent_open: bool,
     pub(crate) recent_cache: (u64, Option<Instant>, Vec<Value>),
     pub(crate) unsaved_action: Option<UnsavedAction>,
+    pub(crate) after_export_action: Option<UnsavedAction>,
     pub(crate) delete_confirm: Option<(u64, String)>,
     pub(crate) video_editor: video_editor::VideoEditor,
     pub(crate) video_worker: video_worker::VideoWorker,
@@ -302,7 +302,9 @@ impl UiApp {
         let rec_opts = recording::RecOptions {
             mic: session.settings.recording.microphone,
             system: session.settings.recording.system_audio,
-            ..recording::RecOptions::default()
+            webcam: session.settings.recording.webcam,
+            cursor: session.settings.recording.cursor,
+            polish: false,
         };
         let video_worker = video_worker::VideoWorker::new(
             session.services.video.clone(),
@@ -333,8 +335,8 @@ impl UiApp {
             tray: false,
             tray_background: false,
             view_goal: None,
-            max_goal: 0,
             lib_query: String::new(),
+            lib_kind: "",
             lib_cache: (0, String::new(), None, Vec::new()),
             thumbs: HashMap::new(),
             thumb_order: std::collections::VecDeque::new(),
@@ -343,6 +345,7 @@ impl UiApp {
             recent_open: true,
             recent_cache: (0, None, Vec::new()),
             unsaved_action: None,
+            after_export_action: None,
             delete_confirm: None,
             video_editor: video_editor::VideoEditor::default(),
             video_worker,
@@ -461,7 +464,6 @@ impl UiApp {
     /// Tutorial, About). Switching between them never shrinks, grows, or force-maximizes.
     fn size_for_new_view(&mut self, view: View, was_grow: bool) {
         let zoomed = screenit_platform::window::is_maximized();
-        self.max_goal = 0;
         if view_can_grow(view) {
             self.view_goal = None;
             if was_grow {
@@ -489,15 +491,6 @@ impl UiApp {
 
     /// Apply `view_goal` once the window is no longer maximized.
     fn follow_view_goal(&mut self, ctx: &egui::Context) {
-        if self.max_goal > 0 {
-            if self.view == View::Library && !screenit_platform::window::is_maximized() {
-                screenit_platform::window::set_main_maximized(true);
-                self.max_goal -= 1;
-                ctx.request_repaint();
-            } else {
-                self.max_goal = 0;
-            }
-        }
         let Some((w, h, left)) = self.view_goal else {
             return;
         };
@@ -886,7 +879,12 @@ impl UiApp {
     fn drain_events(&mut self, ctx: &egui::Context) {
         while let Ok(ev) = self.events.try_recv() {
             match ev {
-                UiEvent::RunPreset(_) if self.is_recording() => {
+                UiEvent::RunPreset(_)
+                    if self.is_recording()
+                        || self.overlay.is_some()
+                        || self.scroll.is_some()
+                        || self.pending.is_some() =>
+                {
                     self.status = screenit_i18n::t("status.recording_busy");
                 }
                 UiEvent::RunPreset(name) => {
@@ -908,12 +906,17 @@ impl UiApp {
                 }
                 UiEvent::Control(line, reply) => {
                     let out = control::handle_line(&mut self.session, &line);
-                    self.doc_rev += 1;
+                    if !is_read_only_control(&line) {
+                        self.doc_rev += 1;
+                    }
                     let _ = reply.send(out);
                 }
                 UiEvent::Notice(msg) => self.status = msg,
                 UiEvent::UpdateTick => self.auto_update_check(),
                 UiEvent::Quit => {
+                    if self.is_recording() {
+                        self.end_recording(ctx, true);
+                    }
                     if self.video_editor.has_unsaved_edits() {
                         self.unsaved_action = Some(UnsavedAction::QuitApp);
                         self.restore_window(ctx);
@@ -1076,7 +1079,8 @@ impl UiApp {
 
     /// Close any open video/text view, reset transient image-editor state, and show `session.doc`.
     fn show_image_doc(&mut self, ctx: &egui::Context) {
-        self.video_editor.close(&mut self.session);
+        self.video_editor
+            .close_with_worker(&mut self.session, Some(&self.video_worker));
         self.reading = None;
         self.selected = None;
         self.editing = None;
@@ -1239,7 +1243,9 @@ impl eframe::App for UiApp {
         overlay::drive(self, &ctx);
         toast::drive(self, &ctx);
         self.drive_recording(&ctx);
-        self.drive_tutor_live(&ctx);
+        if self.view == View::Tutorial {
+            self.drive_tutor_live(&ctx);
+        }
         if self.view != View::Compact
             && ctx.input_mut(|i| {
                 i.consume_key(
@@ -1248,6 +1254,7 @@ impl eframe::App for UiApp {
                 )
             })
         {
+            self.editing = None;
             self.enter_view(&ctx, View::Compact);
         }
         let bar = |fill| theme::panel_frame(fill, 8);
@@ -1308,7 +1315,7 @@ impl eframe::App for UiApp {
             View::Editor => {
                 if self.video_editor.is_open() {
                     self.video_shortcuts(&ctx);
-                } else {
+                } else if self.reading.is_none() {
                     self.shortcuts(&ctx);
                 }
                 egui::Panel::top("topbar")
@@ -1390,11 +1397,15 @@ impl UiApp {
             });
         match choice {
             Some("save") => {
-                self.unsaved_action = None;
+                self.after_export_action = self.unsaved_action.take();
                 self.export_video_smart();
+                if self.video_editor.job.is_none() {
+                    self.after_export_action = None;
+                }
             }
             Some("discard") => {
                 let act = self.unsaved_action.take();
+                self.after_export_action = None;
                 self.video_editor.discard_edits();
                 if let Some(a) = act {
                     self.run_unsaved_action(a, ctx);
@@ -1413,7 +1424,11 @@ impl UiApp {
                 self.send_to_tray();
             }
             UnsavedAction::QuitApp => self.quit = true,
-            UnsavedAction::CloseVideo => self.video_editor.close(&mut self.session),
+            UnsavedAction::CloseVideo => {
+                self.video_editor
+                    .close_with_worker(&mut self.session, Some(&self.video_worker));
+                self.open_source_path = None;
+            }
             UnsavedAction::OpenEntry(id, entries) => {
                 self.open_library_entry_now(id, &entries, ctx);
             }
@@ -1573,8 +1588,50 @@ impl UiApp {
     }
 }
 
+/// True for read-only control queries that cannot change the open document or library.
+fn is_read_only_control(line: &str) -> bool {
+    const READ_ONLY: &[&str] = &[
+        "command.list",
+        "settings.get",
+        "prefs.get",
+        "capture.windows",
+        "capture.monitors",
+        "capture.window_at",
+        "capture.preset.list",
+        "capture.hotkey.parse",
+        "doc.info",
+        "doc.pixel",
+        "editor.object.list",
+        "editor.object.hit_test",
+        "editor.quickstyle.list",
+        "editor.theme.list",
+        "library.list",
+        "library.recent",
+        "library.tags",
+        "record.status",
+        "record.devices",
+        "video.probe",
+        "video.events.get",
+        "video.captions.get",
+        "video.chapters.get",
+        "ocr.info",
+        "speech.models",
+        "tutor.status",
+        "app.update.status",
+    ];
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    if v["method"].as_str() == Some("engine.commands") {
+        return true;
+    }
+    v["params"]["command"]
+        .as_str()
+        .is_some_and(|cmd| READ_ONLY.contains(&cmd))
+}
+
 /// A horizontal row that reads right to left in right-to-left languages.
-pub(crate) fn h_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) {
+pub(crate) fn h_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     if screenit_i18n::is_rtl() {
         // `with_layout` would claim all remaining height in a vertical parent; reserve one row.
         let size = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);

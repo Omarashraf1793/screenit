@@ -82,7 +82,7 @@ pub fn encode(r: &Raster, fmt: Format, quality: u8) -> Result<Vec<u8>, CodecErro
                 .map_err(map)?;
         }
         Format::Jpeg => {
-            let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
+            let rgb = flatten_on_white(&img);
             let q = quality.clamp(1, 100);
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q)
                 .write_image(
@@ -100,11 +100,10 @@ pub fn encode(r: &Raster, fmt: Format, quality: u8) -> Result<Vec<u8>, CodecErro
                 Format::Tiff => ImageFormat::Tiff,
                 _ => ImageFormat::WebP,
             };
-            let dynimg = image::DynamicImage::ImageRgba8(img);
             let dynimg = if fmt == Format::Bmp {
-                image::DynamicImage::ImageRgb8(dynimg.to_rgb8())
+                image::DynamicImage::ImageRgb8(flatten_on_white(&img))
             } else {
-                dynimg
+                image::DynamicImage::ImageRgba8(img)
             };
             dynimg
                 .write_to(&mut Cursor::new(&mut out), f)
@@ -114,8 +113,29 @@ pub fn encode(r: &Raster, fmt: Format, quality: u8) -> Result<Vec<u8>, CodecErro
     Ok(out)
 }
 
+fn flatten_on_white(img: &image::RgbaImage) -> image::RgbImage {
+    let mut rgb = image::RgbImage::new(img.width(), img.height());
+    for (dst, src) in rgb.pixels_mut().zip(img.pixels()) {
+        let a = u32::from(src[3]);
+        let inv = 255 - a;
+        let ch = |c: u8| ((u32::from(c) * a + 255 * inv) / 255) as u8;
+        *dst = image::Rgb([ch(src[0]), ch(src[1]), ch(src[2])]);
+    }
+    rgb
+}
+
 pub fn decode(bytes: &[u8]) -> Result<Raster, CodecError> {
-    let img = image::load_from_memory(bytes).map_err(|e| CodecError::Image(e.to_string()))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(32_768);
+    limits.max_image_height = Some(32_768);
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| CodecError::Image(e.to_string()))?;
+    reader.limits(limits);
+    let img = reader
+        .decode()
+        .map_err(|e| CodecError::Image(e.to_string()))?;
     let rgba = img.to_rgba8();
     Ok(Raster::from_rgba(
         rgba.width(),

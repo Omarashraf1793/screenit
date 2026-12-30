@@ -23,7 +23,8 @@ impl FakeHost {
     /// A latest release `version` with an installer holding `msi` and, when `msi` is given, a
     /// matching `SHA256SUMS.txt`.
     pub fn with_release(version: &str, msi: Option<&[u8]>) -> FakeHost {
-        let base = format!("https://github.com/Busbar2297/screenit/releases/download/v{version}");
+        let base =
+            format!("https://github.com/Omarashraf1793/screenit/releases/download/v{version}");
         let name = format!("screenit-v{version}-windows-x64.msi");
         let mut assets = vec![format!(
             r#"{{"name":"{name}","browser_download_url":"{base}/{name}","size":10}}"#
@@ -38,7 +39,7 @@ impl FakeHost {
             guard(&h.routes).insert(format!("{base}/SHA256SUMS.txt"), sums.into_bytes());
         }
         let json = format!(
-            r#"{{"tag_name":"v{version}","html_url":"https://github.com/Busbar2297/screenit/releases/tag/v{version}","assets":[{}]}}"#,
+            r#"{{"tag_name":"v{version}","html_url":"https://github.com/Omarashraf1793/screenit/releases/tag/v{version}","assets":[{}]}}"#,
             assets.join(",")
         );
         guard(&h.routes).insert(crate::LATEST_URL.to_string(), json.into_bytes());

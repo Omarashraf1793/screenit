@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// The "latest release" endpoint of the project repository.
-pub const LATEST_URL: &str = "https://api.github.com/repos/Busbar2297/screenit/releases/latest";
+pub const LATEST_URL: &str = "https://api.github.com/repos/Omarashraf1793/screenit/releases/latest";
 /// Largest installer the updater will download.
 pub const MAX_MSI_BYTES: u64 = 200 * 1024 * 1024;
 const MAX_JSON_BYTES: u64 = 1024 * 1024;

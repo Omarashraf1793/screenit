@@ -106,11 +106,21 @@ pub fn from_bytes(bytes: &[u8]) -> Result<CaptureDoc, FormatError> {
 }
 
 pub fn save(doc: &CaptureDoc, path: &Path) -> Result<(), FormatError> {
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if let Some(dir) = path.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir)?;
+    }
     let bytes = to_bytes(doc)?;
+    let seq = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(format!(".{}.{seq}.tmp", std::process::id()));
     let tmp = std::path::PathBuf::from(tmp);
-    std::fs::write(&tmp, &bytes)?;
+    if let Err(e) = std::fs::write(&tmp, &bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
     std::fs::rename(&tmp, path).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })?;
@@ -118,6 +128,12 @@ pub fn save(doc: &CaptureDoc, path: &Path) -> Result<(), FormatError> {
 }
 
 pub fn load(path: &Path) -> Result<CaptureDoc, FormatError> {
+    let meta = std::fs::metadata(path)?;
+    if meta.len() > MAX_ENTRY {
+        return Err(FormatError::Io(format!(
+            "project file exceeds {MAX_ENTRY} byte limit"
+        )));
+    }
     from_bytes(&std::fs::read(path)?)
 }
 

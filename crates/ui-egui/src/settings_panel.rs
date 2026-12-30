@@ -121,8 +121,10 @@ fn opts(list: &[(&str, String)]) -> Vec<(String, String)> {
 }
 
 fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    let avail = ui.available_width();
+    let label_w = (avail * 0.34).clamp(110.0, 220.0);
     let cell = |ui: &mut egui::Ui| {
-        ui.allocate_ui_with_layout(egui::vec2(220.0, 22.0), crate::start_layout(), |ui| {
+        ui.allocate_ui_with_layout(egui::vec2(label_w, 22.0), crate::start_layout(), |ui| {
             ui.label(egui::RichText::new(label).color(TEXT))
         });
     };
@@ -218,9 +220,6 @@ impl UiApp {
                         egui::Stroke::new(1.0, theme::BORDER),
                     );
                     ui.add_space(6.0);
-                    if sidebar_item(ui, &format!("{} (Alpha)", t("bar.tutor")), false).clicked() {
-                        open_nav = Some(View::Tutorial);
-                    }
                     if sidebar_item(ui, &t("bar.about"), false).clicked() {
                         open_nav = Some(View::About);
                     }
@@ -297,6 +296,8 @@ impl UiApp {
                 let r = &self.session.settings.recording;
                 self.rec_opts.mic = r.microphone;
                 self.rec_opts.system = r.system_audio;
+                self.rec_opts.webcam = r.webcam;
+                self.rec_opts.cursor = r.cursor;
                 self.sync_auto_save_pref();
             }
             Err(e) => self.status = format!("settings: {e}"),
@@ -392,10 +393,15 @@ impl UiApp {
         }
         ui.add_space(6.0);
         if theme::danger_pill(ui, Icon::Trash, &t("settings.reset"), true).clicked() {
-            *s = Settings {
+            let mut next = Settings {
                 presets: s.presets.clone(),
                 ..Default::default()
             };
+            next.updates.last_check_unix = self.session.settings.updates.last_check_unix;
+            next.updates.skipped_version = self.session.settings.updates.skipped_version.clone();
+            *s = next;
+            self.rec_opts.webcam = s.recording.webcam;
+            self.rec_opts.cursor = s.recording.cursor;
         }
     }
 
@@ -441,13 +447,10 @@ impl UiApp {
         theme::caption(ui, "Recording extras");
         ui.add_space(6.0);
         row(ui, "Webcam (PiP overlay)", |ui| {
-            ui.checkbox(&mut self.rec_opts.webcam, "");
+            ui.checkbox(&mut r.webcam, "");
         });
         row(ui, "Cursor effects & ripples", |ui| {
-            ui.checkbox(&mut self.rec_opts.cursor, "");
-        });
-        row(ui, "Record input log (auto-polish)", |ui| {
-            ui.checkbox(&mut self.rec_opts.polish, "");
+            ui.checkbox(&mut r.cursor, "");
         });
     }
 }

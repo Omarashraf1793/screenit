@@ -30,7 +30,7 @@ pub fn show(app: &mut UiApp, ui: &mut egui::Ui) {
         };
     }
     let (wheel, ctrl) = ui.input(|i| (i.smooth_scroll_delta.y, i.modifiers.command));
-    if ctrl && wheel != 0.0 && ui.rect_contains_pointer(ui.max_rect()) {
+    if ctrl && wheel.is_finite() && wheel != 0.0 && ui.rect_contains_pointer(ui.max_rect()) {
         app.zoom = (app.zoom * 1.002_f32.powf(wheel)).clamp(0.02, 8.0);
         app.fit = false;
     }

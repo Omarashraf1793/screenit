@@ -391,7 +391,13 @@ fn drifted(home: (i32, i32), cursor: (i32, i32)) -> bool {
 fn cursor_watch(w: Arc<Watch>) {
     let mut away = 0u8;
     while !w.shutdown.load(Ordering::SeqCst) {
-        std::thread::sleep(Duration::from_millis(20));
+        // Poll lazily while no tutorial run owns the pointer to save idle wakeups.
+        let sleep_ms = if w.last.load(Ordering::SeqCst) == NONE {
+            250
+        } else {
+            20
+        };
+        std::thread::sleep(Duration::from_millis(sleep_ms));
         if w.shutdown.load(Ordering::SeqCst) {
             break;
         }

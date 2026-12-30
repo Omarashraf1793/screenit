@@ -210,7 +210,7 @@ pub fn sharpen(r: &mut Raster, rect: Rect, amount: f32) {
 pub fn replace_color(r: &mut Raster, rect: Rect, from: [u8; 4], to: [u8; 4], tolerance: u8) {
     map_pixels(r, rect, |p| {
         if (0..3).all(|i| p[i].abs_diff(from[i]) <= tolerance) {
-            [to[0], to[1], to[2], p[3].max(to[3])]
+            to
         } else {
             p
         }

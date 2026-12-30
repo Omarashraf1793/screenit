@@ -46,6 +46,7 @@ pub(crate) struct VideoEditor {
     requested_hi_res: bool,
     pending_hi_res: bool,
     skip_cuts: bool,
+    mark_in_active: bool,
     sel_start_ms: u64,
     sel_end_ms: u64,
     drag_mode: Option<DragMode>,
@@ -82,6 +83,7 @@ impl Default for VideoEditor {
             requested_hi_res: false,
             pending_hi_res: false,
             skip_cuts: true,
+            mark_in_active: false,
             sel_start_ms: 0,
             sel_end_ms: 0,
             drag_mode: None,
@@ -165,11 +167,9 @@ impl VideoEditor {
         self.playing = false;
         self.last_tick = Instant::now();
         self.last_seek_at = Instant::now();
-        self.requested_ms = Some(0);
-        self.requested_hi_res = true;
-        self.pending_hi_res = false;
         self.sel_start_ms = 0;
         self.sel_end_ms = 0;
+        self.mark_in_active = false;
         self.drag_mode = None;
         self.cuts.clear();
         self.saved_cuts.clear();
@@ -204,8 +204,15 @@ impl VideoEditor {
     }
 
     pub(crate) fn close(&mut self, session: &mut Session) {
+        self.close_with_worker(session, None);
+    }
+
+    pub(crate) fn close_with_worker(&mut self, session: &mut Session, worker: Option<&VideoWorker>) {
         if let Some(j) = self.job.take() {
             j.cancel();
+        }
+        if let Some(w) = worker {
+            w.cancel_job(self.job_id);
         }
         self.stop_audio(session);
         self.job_id = self.job_id.wrapping_add(1);
@@ -213,6 +220,7 @@ impl VideoEditor {
         self.duration_ms = 1;
         self.has_audio = false;
         self.pos_ms = 0;
+        self.mark_in_active = false;
         self.requested_ms = None;
         self.requested_hi_res = false;
         self.pending_hi_res = false;
@@ -250,9 +258,11 @@ impl VideoEditor {
                 duration_ms,
                 has_audio,
             } if job_id == self.job_id => {
-                self.duration_ms = duration_ms.max(1);
+                if duration_ms > 1 || self.duration_ms <= 1 {
+                    self.duration_ms = duration_ms.max(1);
+                }
                 self.has_audio = has_audio;
-                if !self.thumbs_requested && duration_ms > 1 {
+                if !self.thumbs_requested && self.duration_ms > 1 {
                     self.thumbs_requested = true;
                     worker.request_filmstrip(
                         self.job_id,
@@ -325,6 +335,7 @@ impl VideoEditor {
     fn snap_handles_to_playhead(&mut self) {
         self.sel_start_ms = self.pos_ms;
         self.sel_end_ms = self.pos_ms;
+        self.mark_in_active = false;
     }
 
     fn push_undo(&mut self) {
@@ -427,21 +438,26 @@ impl VideoEditor {
                 }
             }
             if next >= self.duration_ms {
-                self.pos_ms = self.duration_ms.saturating_sub(1);
+                let kept_end = kept_duration_ms(&self.cuts, self.duration_ms).saturating_sub(1);
+                self.pos_ms = kept_to_source(kept_end, &self.cuts, self.duration_ms);
                 self.playing = false;
                 jumped = None;
             } else {
                 self.pos_ms = next;
             }
-            self.snap_handles_to_playhead();
+            if !self.mark_in_active {
+                self.snap_handles_to_playhead();
+            } else {
+                self.sel_end_ms = self.pos_ms.max(self.sel_start_ms);
+            }
         }
         self.last_tick = now;
         jumped
     }
 
-    fn poll_export(&mut self, ctx: &egui::Context) {
-        let Some(job) = &self.job else { return };
-        let mut done = false;
+    fn poll_export(&mut self, ctx: &egui::Context) -> Option<bool> {
+        let Some(job) = &self.job else { return None };
+        let mut finished: Option<bool> = None;
         while let Ok(ev) = job.rx.try_recv() {
             match ev {
                 ExportUpdate::Progress(p) => self.progress = p.clamp(0.0, 1.0),
@@ -450,23 +466,24 @@ impl VideoEditor {
                     self.saved_cuts = self.export_cuts_snapshot.clone();
                     self.last_output = Some(out.clone());
                     self.message = Some((false, format!("Saved trimmed copy to {out}")));
-                    done = true;
+                    finished = Some(true);
                 }
                 ExportUpdate::Failed(err) => {
                     self.message = Some((true, err));
-                    done = true;
+                    finished = Some(false);
                 }
                 ExportUpdate::Cancelled => {
                     self.message = Some((false, "Export cancelled.".to_string()));
-                    done = true;
+                    finished = Some(false);
                 }
             }
         }
-        if done {
+        if finished.is_some() {
             self.job = None;
         } else {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+        finished
     }
 }
 
@@ -774,9 +791,11 @@ fn apply_timeline_input(
         && ed.drag_mode.is_none()
         && pressed
         && let Some(origin) = press_origin.or(hover)
-        && track
-            .expand2(Vec2::new(HANDLE_W + 12.0, 22.0))
-            .contains(origin)
+        && Rect::from_min_max(
+            Pos2::new(track.min.x - HANDLE_W - 12.0, track.min.y - 22.0),
+            Pos2::new(track.max.x + HANDLE_W + 12.0, track.max.y + 6.0),
+        )
+        .contains(origin)
     {
         let mode = pick_drag_mode(origin, track, ed, kept_len);
         let click_on_cut =
@@ -950,8 +969,19 @@ impl UiApp {
             }
             match k {
                 egui::Key::Space => {
-                    if self.video_editor.pos_ms + 1 >= self.video_editor.duration_ms {
-                        self.video_editor.pos_ms = 0;
+                    let kept_end =
+                        kept_duration_ms(&self.video_editor.cuts, self.video_editor.duration_ms);
+                    let kept_pos = source_to_kept(
+                        self.video_editor.pos_ms,
+                        &self.video_editor.cuts,
+                        self.video_editor.duration_ms,
+                    );
+                    if kept_pos + 1 >= kept_end {
+                        self.video_editor.pos_ms = kept_to_source(
+                            0,
+                            &self.video_editor.cuts,
+                            self.video_editor.duration_ms,
+                        );
                     }
                     self.video_editor.playing = !self.video_editor.playing;
                     play_req = Some(self.video_editor.playing);
@@ -974,12 +1004,14 @@ impl UiApp {
                 }
                 egui::Key::I => {
                     self.video_editor.sel_start_ms = self.video_editor.pos_ms;
+                    self.video_editor.mark_in_active = true;
                     if self.video_editor.sel_end_ms < self.video_editor.sel_start_ms {
                         self.video_editor.sel_end_ms = self.video_editor.sel_start_ms;
                     }
                 }
                 egui::Key::O => {
                     self.video_editor.sel_end_ms = self.video_editor.pos_ms;
+                    self.video_editor.mark_in_active = false;
                     if self.video_editor.sel_start_ms > self.video_editor.sel_end_ms {
                         self.video_editor.sel_start_ms = self.video_editor.sel_end_ms;
                     }
@@ -1059,8 +1091,15 @@ impl UiApp {
             );
         }
         if resp.clicked() {
-            if self.video_editor.pos_ms + 1 >= self.video_editor.duration_ms {
-                self.video_editor.pos_ms = 0;
+            let kept_end = kept_duration_ms(&self.video_editor.cuts, self.video_editor.duration_ms);
+            let kept_pos = source_to_kept(
+                self.video_editor.pos_ms,
+                &self.video_editor.cuts,
+                self.video_editor.duration_ms,
+            );
+            if kept_pos + 1 >= kept_end {
+                self.video_editor.pos_ms =
+                    kept_to_source(0, &self.video_editor.cuts, self.video_editor.duration_ms);
             }
             self.video_editor.playing = !self.video_editor.playing;
             if self.video_editor.playing {
@@ -1076,11 +1115,18 @@ impl UiApp {
     }
 
     pub(crate) fn video_timeline_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        self.video_editor.poll_export(ctx);
+        if let Some(ok) = self.video_editor.poll_export(ctx) {
+            let next = self.after_export_action.take();
+            if ok && let Some(action) = next {
+                self.run_unsaved_action(action, ctx);
+                return;
+            }
+        }
         let was_playing = self.video_editor.playing;
         let jumped = self.video_editor.tick();
         let mut play_at = jumped;
         let mut pause = was_playing && !self.video_editor.playing;
+        let exporting = self.video_editor.job.is_some();
 
         // Fixed-height contextual strip so the timeline NEVER shifts vertically or loses drag grip
         // when crossing the 100ms selection threshold mid-drag.
@@ -1114,10 +1160,12 @@ impl UiApp {
                             .size(12.0)
                             .color(theme::TEXT),
                         );
-                        if theme::danger_pill(ui, Icon::Scissors, "Cut Out", true).clicked() {
+                        if !exporting
+                            && theme::danger_pill(ui, Icon::Scissors, "Cut Out", true).clicked()
+                        {
                             self.video_editor.cut_selection();
                         }
-                        if theme::pill(ui, Icon::Crop, "Keep Only", false).clicked() {
+                        if !exporting && theme::pill(ui, Icon::Crop, "Keep Only", false).clicked() {
                             self.video_editor.keep_only_selection();
                         }
                         if theme::icon_button(
@@ -1151,7 +1199,8 @@ impl UiApp {
         ui.add_space(4.0);
 
         let was_dragging = self.video_editor.drag_mode.is_some();
-        let blocked = self.unsaved_action.is_some()
+        let blocked = exporting
+            || self.unsaved_action.is_some()
             || self.delete_confirm.is_some()
             || egui::Popup::is_any_open(ctx);
         let outcome = draw_snagit_timeline(ui, &mut self.video_editor, blocked);
@@ -1244,8 +1293,16 @@ impl UiApp {
                 (Icon::Play, "Play (Space)")
             };
             if theme::pill(ui, icon, tip, true).clicked() {
-                if self.video_editor.pos_ms + 1 >= self.video_editor.duration_ms {
-                    self.video_editor.pos_ms = 0;
+                let kept_end =
+                    kept_duration_ms(&self.video_editor.cuts, self.video_editor.duration_ms);
+                let kept_pos = source_to_kept(
+                    self.video_editor.pos_ms,
+                    &self.video_editor.cuts,
+                    self.video_editor.duration_ms,
+                );
+                if kept_pos + 1 >= kept_end {
+                    self.video_editor.pos_ms =
+                        kept_to_source(0, &self.video_editor.cuts, self.video_editor.duration_ms);
                 }
                 self.video_editor.playing = !self.video_editor.playing;
                 if self.video_editor.playing {
@@ -1344,7 +1401,9 @@ impl UiApp {
             if self.video_editor.has_unsaved_edits() {
                 self.unsaved_action = Some(crate::UnsavedAction::CloseVideo);
             } else {
-                self.video_editor.close(&mut self.session);
+                self.video_editor
+                    .close_with_worker(&mut self.session, Some(&self.video_worker));
+                self.open_source_path = None;
             }
         }
         if !self.video_editor.cuts.is_empty() {

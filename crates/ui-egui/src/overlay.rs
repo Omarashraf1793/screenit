@@ -189,10 +189,16 @@ fn draw(ov: &mut Overlay, ui: &mut egui::Ui) -> Outcome {
             .unwrap_or(b)
     };
     if enter {
+        if ov.pick_mode == PickMode::Window
+            && let Some(w) = frozen.window_at(to_phys(pos)).ok().flatten()
+        {
+            return Outcome::Pick(Selection::Window { id: w.id });
+        }
         let rect = monitor_rect(to_phys(pos));
         return Outcome::Pick(Selection::Region { rect });
     }
-    let bar_rect = draw_mode_bar(painter, full, ov, pos, pressed);
+    let bar_anchor = to_screen(monitor_rect(to_phys(pos)));
+    let bar_rect = draw_mode_bar(painter, bar_anchor, ov, pos, pressed);
     let on_bar = bar_rect.expand(4.0).contains(pos);
     if pressed && !on_bar {
         ov.start = Some(pos);

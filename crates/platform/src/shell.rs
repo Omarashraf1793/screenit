@@ -179,8 +179,8 @@ mod tests {
 
     #[test]
     fn https_url_accepts_the_repository_and_rejects_other_schemes() {
-        assert!(https_url("https://github.com/Busbar2297/screenit"));
-        assert!(!https_url("http://github.com/Busbar2297/screenit"));
+        assert!(https_url("https://github.com/Omarashraf1793/screenit"));
+        assert!(!https_url("http://github.com/Omarashraf1793/screenit"));
         assert!(!https_url("https://evil.example/\" & calc"));
         assert!(!https_url("https://evil.example/?a=1&calc"));
         assert!(!https_url("https://evil.example/%TEMP%"));

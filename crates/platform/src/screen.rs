@@ -338,8 +338,8 @@ impl ScreenSource for Win32Screen {
         match printed {
             Ok(img) => {
                 let vis = Rect::new(
-                    info.rect.x - full.x,
-                    info.rect.y - full.y,
+                    info.rect.x.saturating_sub(full.x),
+                    info.rect.y.saturating_sub(full.y),
                     info.rect.w,
                     info.rect.h,
                 );

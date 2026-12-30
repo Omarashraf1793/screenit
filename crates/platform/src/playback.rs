@@ -366,6 +366,10 @@ fn pull_audio(out: &mut Output, want_bytes: usize) -> Result<(), RecordError> {
                     Some(&mut sample),
                 )
                 .map_err(err)?;
+            if flags & (MF_SOURCE_READER_FLAG(1).0 as u32) != 0 {
+                out.eof = true;
+                return Err(err("audio stream error"));
+            }
             if flags & (MF_SOURCE_READER_FLAG(2).0 as u32) != 0 {
                 out.eof = true;
             }

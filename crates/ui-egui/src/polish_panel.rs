@@ -177,9 +177,24 @@ fn summary(v: &Value) -> String {
 }
 
 impl UiApp {
-    /// Whether the polish bar has anything to show for the loaded video.
-    pub(crate) fn polish_wanted(&self) -> bool {
-        self.video_editor.is_open()
+    /// Show the polish bar only when the loaded video has an event log (or is running).
+    pub(crate) fn polish_wanted(&mut self) -> bool {
+        if !self.video_editor.is_open() {
+            return false;
+        }
+        if self.polish.running {
+            return true;
+        }
+        let path = self.video_editor.path.clone();
+        if self.polish.checked != path {
+            self.polish.checked = path.clone();
+            self.polish.events = self
+                .session
+                .dispatch("video.events.get", &json!({"path": path}))
+                .ok()
+                .map(|v| summary(&v));
+        }
+        self.polish.events.is_some()
     }
 
     pub(crate) fn polish_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -458,34 +473,28 @@ impl UiApp {
             Some(e) => format!("Polish failed: {e}"),
             None => match st["result"]["video"].as_str() {
                 Some(v) => {
-                    // Show the result straight away; the original stays in the Library.
                     let v = v.to_string();
-                    self.open_video_in_editor(ctx, &v, None);
+                    if self.video_editor.has_unsaved_edits() {
+                        let entry = json!({
+                            "id": 0,
+                            "kind": "video",
+                            "path": v,
+                            "title": v,
+                        });
+                        self.unsaved_action =
+                            Some(crate::UnsavedAction::OpenEntry(0, vec![entry]));
+                    } else {
+                        self.open_video_in_editor(ctx, &v, None);
+                    }
                     format!("Video saved and opened: {v}")
                 }
                 None => {
                     let r = &st["result"];
-                    if let Some(c) = r["chapters"].as_array() {
-                        format!(
-                            "{} chapters written: {}",
-                            c.len(),
-                            r["path"].as_str().unwrap_or("")
-                        )
-                    } else if r["description"].is_string() {
-                        format!("Description written: {}", r["path"].as_str().unwrap_or(""))
-                    } else if r["cleaned"].is_number() {
-                        format!(
-                            "Subtitles polished: {} lines cleaned, {} unchanged",
-                            r["cleaned"].as_u64().unwrap_or(0),
-                            r["unchanged"].as_u64().unwrap_or(0)
-                        )
-                    } else {
-                        format!(
-                            "Transcribed: {} words, {} subtitle lines",
-                            r["words"].as_u64().unwrap_or(0),
-                            r["lines"].as_u64().unwrap_or(0)
-                        )
-                    }
+                    format!(
+                        "Transcribed: {} words, {} subtitle lines",
+                        r["words"].as_u64().unwrap_or(0),
+                        r["lines"].as_u64().unwrap_or(0)
+                    )
                 }
             },
         };

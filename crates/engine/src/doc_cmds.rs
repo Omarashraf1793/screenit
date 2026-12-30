@@ -55,7 +55,7 @@ fn save(s: &mut Session, p: &Value) -> CmdResult {
     let path = Path::new(a.str("path")?);
     if !screenit_format::is_project(path) {
         return Err(CommandError::Params(
-            "save path must have a .scit extension".into(),
+            "save path must have a .scit or .sxs extension".into(),
         ));
     }
     screenit_format::save(s.doc_ref()?, path).map_err(CommandError::failed)?;

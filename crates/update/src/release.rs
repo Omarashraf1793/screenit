@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::Path;
 
 /// Download links must live under this prefix.
-pub const ASSET_PREFIX: &str = "https://github.com/Busbar2297/screenit/";
+pub const ASSET_PREFIX: &str = "https://github.com/Omarashraf1793/screenit/";
 /// Name of the checksum file published next to the installer.
 pub const SUMS_NAME: &str = "SHA256SUMS.txt";
 
@@ -141,12 +141,12 @@ fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    const JSON: &str = r#"{"tag_name":"v0.2.12","html_url":"https://github.com/Busbar2297/screenit/releases/tag/v0.2.12",
+    const JSON: &str = r#"{"tag_name":"v0.2.12","html_url":"https://github.com/Omarashraf1793/screenit/releases/tag/v0.2.12",
       "draft":false,"prerelease":false,"assets":[
-      {"name":"screenit-v0.2.12-windows-x64.msi","browser_download_url":"https://github.com/Busbar2297/screenit/releases/download/v0.2.12/screenit-v0.2.12-windows-x64.msi","size":10},
+      {"name":"screenit-v0.2.12-windows-x64.msi","browser_download_url":"https://github.com/Omarashraf1793/screenit/releases/download/v0.2.12/screenit-v0.2.12-windows-x64.msi","size":10},
       {"name":"evil.msi","browser_download_url":"https://evil.example/evil.msi","size":1},
-      {"name":"..\\x.msi","browser_download_url":"https://github.com/Busbar2297/screenit/x","size":1},
-      {"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/Busbar2297/screenit/releases/download/v0.2.12/SHA256SUMS.txt"}]}"#;
+      {"name":"..\\x.msi","browser_download_url":"https://github.com/Omarashraf1793/screenit/x","size":1},
+      {"name":"SHA256SUMS.txt","browser_download_url":"https://github.com/Omarashraf1793/screenit/releases/download/v0.2.12/SHA256SUMS.txt"}]}"#;
 
     #[test]
     fn parses_a_release_and_drops_foreign_links() {

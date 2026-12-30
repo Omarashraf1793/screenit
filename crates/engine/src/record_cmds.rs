@@ -245,6 +245,8 @@ fn stop(s: &mut Session, p: &Value) -> CmdResult {
         .file_stem()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let out = json!({"result": res});
+    s.last_recording = Some(res.clone());
     s.library
         .add(screenit_library::Entry {
             id: 0,
@@ -260,8 +262,6 @@ fn stop(s: &mut Session, p: &Value) -> CmdResult {
             body: String::new(),
         })
         .map_err(CommandError::failed)?;
-    let out = json!({"result": res});
-    s.last_recording = Some(res);
     Ok(out)
 }
 

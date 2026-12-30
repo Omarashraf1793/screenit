@@ -22,7 +22,7 @@ pub fn init(data_dir: &Path, args: &[String]) {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let trace = std::backtrace::Backtrace::force_capture();
-        write("PANIC", &format!("{info}\n{trace}"));
+        write_nonblocking("PANIC", &format!("{info}\n{trace}"));
         default_hook(info);
     }));
     let env = std::env::var("SCREENIT_LOG").ok();
@@ -56,6 +56,25 @@ fn verbosity(args: &[String], env: Option<&str>) -> Option<log::LevelFilter> {
         Some(log::LevelFilter::Info)
     } else {
         None
+    }
+}
+
+/// Append one line without deadlocking if called from a panic while holding `FILE`.
+fn write_nonblocking(level: &str, msg: &str) {
+    let Some(lock) = FILE.get() else {
+        return;
+    };
+    let Ok(path) = lock.try_lock() else {
+        return;
+    };
+    rotate_if_large(&path);
+    let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&*path)
+    {
+        let _ = writeln!(f, "{now} [{level}] {msg}");
     }
 }
 

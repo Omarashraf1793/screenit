@@ -59,6 +59,7 @@ struct BatchFilmstripReq {
 #[derive(Default)]
 struct SharedState {
     shutdown: bool,
+    active_job_id: u64,
     reader: Option<Arc<dyn VideoReader>>,
     ffmpeg: Option<PathBuf>,
     ffprobe: Option<PathBuf>,
@@ -142,11 +143,35 @@ impl VideoWorker {
     pub(crate) fn request_probe(&self, job_id: u64, path: PathBuf, ctx: &egui::Context) {
         if let Ok(mut st) = self.shared.0.lock() {
             st.ctx = Some(ctx.clone());
+            st.active_job_id = job_id;
             st.seek = None;
             st.probe = Some(ProbeReq { job_id, path });
             st.filmstrip_batch = None;
             st.thumbs.clear();
             self.shared.1.notify_one();
+        }
+    }
+
+    /// Discard queued probe/seek/filmstrip work for a closed or superseded video.
+    pub(crate) fn cancel_job(&self, job_id: u64) {
+        if let Ok(mut st) = self.shared.0.lock() {
+            if st.active_job_id == job_id {
+                st.active_job_id = st.active_job_id.wrapping_add(1);
+            }
+            if st.probe.as_ref().is_some_and(|r| r.job_id == job_id) {
+                st.probe = None;
+            }
+            if st.seek.as_ref().is_some_and(|r| r.job_id == job_id) {
+                st.seek = None;
+            }
+            if st
+                .filmstrip_batch
+                .as_ref()
+                .is_some_and(|r| r.job_id == job_id)
+            {
+                st.filmstrip_batch = None;
+            }
+            st.thumbs.retain(|t| t.job_id != job_id);
         }
     }
 
@@ -345,7 +370,7 @@ fn handle_probe(req: &ProbeReq, tools: &Tools) -> WorkerMsg {
     }
     WorkerMsg::Probe {
         job_id: req.job_id,
-        duration_ms: 1,
+        duration_ms: 0,
         has_audio: false,
     }
 }
@@ -401,6 +426,9 @@ fn handle_batch_filmstrip(req: &BatchFilmstripReq, tools: &Tools) -> Option<Work
 
 fn enqueue_fallback_thumbs(shared: &(Mutex<SharedState>, Condvar), req: &BatchFilmstripReq) {
     if let Ok(mut st) = shared.0.lock() {
+        if st.active_job_id != req.job_id {
+            return;
+        }
         for i in 0..req.count {
             let ms = req.duration_ms.saturating_mul(i as u64) / (req.count as u64).max(1);
             st.thumbs.push_back(ThumbTask {

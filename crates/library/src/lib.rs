@@ -109,7 +109,13 @@ impl Library {
         };
         lib.next_id = lib
             .next_id
-            .max(lib.entries.iter().map(|e| e.id + 1).max().unwrap_or(1))
+            .max(
+                lib.entries
+                    .iter()
+                    .map(|e| e.id.saturating_add(1))
+                    .max()
+                    .unwrap_or(1),
+            )
             .max(1);
         lib.index_path = Some(path);
         Ok(lib)
@@ -119,16 +125,27 @@ impl Library {
         let Some(path) = &self.index_path else {
             return Ok(());
         };
+        static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let json =
             serde_json::to_vec_pretty(self).map_err(|e| LibraryError::Corrupt(e.to_string()))?;
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, json).map_err(|e| LibraryError::Io(e.to_string()))?;
-        std::fs::rename(&tmp, path).map_err(|e| LibraryError::Io(e.to_string()))
+        let seq = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(format!(".{}.{seq}.tmp", std::process::id()));
+        let tmp = std::path::PathBuf::from(tmp);
+        if let Err(e) = std::fs::write(&tmp, json) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(LibraryError::Io(e.to_string()));
+        }
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(LibraryError::Io(e.to_string()));
+        }
+        Ok(())
     }
 
     pub fn add(&mut self, mut e: Entry) -> Result<u64, LibraryError> {
         e.id = self.next_id.max(1);
-        self.next_id = e.id + 1;
+        self.next_id = e.id.saturating_add(1);
         e.tags = e
             .tags
             .iter()

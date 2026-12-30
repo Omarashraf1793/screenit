@@ -188,6 +188,9 @@ pub fn pcm_from_wav(bytes: &[u8]) -> Result<Vec<i16>, RecordError> {
         let body = at + 8;
         let end = body.saturating_add(len).min(bytes.len());
         if id == b"fmt " {
+            if len < 16 || body.saturating_add(16) > bytes.len() {
+                return Err(bad("truncated WAV"));
+            }
             fmt = Some((
                 u16_at(body).ok_or_else(|| bad("truncated WAV"))?,
                 u16_at(body + 2).ok_or_else(|| bad("truncated WAV"))?,
@@ -221,8 +224,18 @@ pub fn pcm_from_wav(bytes: &[u8]) -> Result<Vec<i16>, RecordError> {
     if frames.is_empty() {
         return Err(bad("WAV has no audio"));
     }
-    let out_frames = (frames.len() as u64 * u64::from(RATE) / u64::from(rate)) as usize;
-    let mut out = Vec::with_capacity(out_frames * 2);
+    let out_frames_u64 = (frames.len() as u64)
+        .saturating_mul(u64::from(RATE))
+        .checked_div(u64::from(rate))
+        .ok_or_else(|| bad("invalid WAV sample rate"))?;
+    // Cap decoded PCM at 1 hour of 48 kHz stereo (~345 MB) to block rate=1 Hz bombs.
+    if out_frames_u64 > u64::from(RATE) * 3600 {
+        return Err(bad("WAV duration exceeds 1 hour limit"));
+    }
+    let out_frames = out_frames_u64 as usize;
+    let mut out = Vec::new();
+    out.try_reserve_exact(out_frames.saturating_mul(2))
+        .map_err(|_| bad("WAV too large to decode"))?;
     for i in 0..out_frames {
         let pos = i as f64 * f64::from(rate) / f64::from(RATE);
         let k = pos as usize;

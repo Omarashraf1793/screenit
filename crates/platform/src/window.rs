@@ -351,31 +351,38 @@ pub fn apply_exe_icon() {
         SM_CYICON, SM_CYSMICON, SendMessageW, WM_SETICON,
     };
     let Some(h) = main_window() else { return };
-    // SAFETY: the icon is resource 1 linked into this executable; a null result means it is absent.
+    static ICONS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    let &(big, small) = ICONS.get_or_init(|| {
+        // SAFETY: the icon is resource 1 linked into this executable; a null result means it is absent.
+        unsafe {
+            let module = GetModuleHandleW(std::ptr::null());
+            // MAKEINTRESOURCE(1): the address is the resource id, not a pointer to memory.
+            let id = std::ptr::without_provenance::<u16>(1);
+            let big = LoadImageW(
+                module,
+                id,
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXICON),
+                GetSystemMetrics(SM_CYICON),
+                0,
+            );
+            let small = LoadImageW(
+                module,
+                id,
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                0,
+            );
+            (big as usize, small as usize)
+        }
+    });
+    // SAFETY: cached process-lifetime HICON handles (or null if resource 1 is absent).
     unsafe {
-        let module = GetModuleHandleW(std::ptr::null());
-        // MAKEINTRESOURCE(1): the address is the resource id, not a pointer to memory.
-        let id = std::ptr::without_provenance::<u16>(1);
-        let big = LoadImageW(
-            module,
-            id,
-            IMAGE_ICON,
-            GetSystemMetrics(SM_CXICON),
-            GetSystemMetrics(SM_CYICON),
-            0,
-        );
-        let small = LoadImageW(
-            module,
-            id,
-            IMAGE_ICON,
-            GetSystemMetrics(SM_CXSMICON),
-            GetSystemMetrics(SM_CYSMICON),
-            0,
-        );
-        if !big.is_null() {
+        if big != 0 {
             SendMessageW(h, WM_SETICON, ICON_BIG as usize, big as isize);
         }
-        if !small.is_null() {
+        if small != 0 {
             SendMessageW(h, WM_SETICON, ICON_SMALL as usize, small as isize);
         }
     }
@@ -723,7 +730,7 @@ pub fn set_client_size(width_pt: f32, height_pt: f32) -> bool {
     }
     // A minimized window's client rect is the restored size. Resizing it from here
     // writes that rect off-screen and the taskbar button comes back to nothing.
-    if is_iconic() {
+    if is_iconic() || is_maximized() {
         return false;
     }
     let Some(h) = main_window() else {

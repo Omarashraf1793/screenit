@@ -73,21 +73,25 @@ fn fire() -> bool {
     }
 }
 
+static DOWN_HELD: AtomicBool = AtomicBool::new(false);
+
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // Only trigger on key-down (or Print Screen key-up if no modifier was recently held);
-    // ignore WM_KEYUP / WM_SYSKEYUP when Alt+PrintScreen is released out of order.
     let is_down = wparam as u32 == WM_KEYDOWN || wparam as u32 == WM_SYSKEYDOWN;
     let is_up = wparam as u32 == WM_KEYUP || wparam as u32 == WM_SYSKEYUP;
     if code == HC_ACTION as i32 && (is_down || is_up) {
         // SAFETY: for HC_ACTION, `lparam` points at a KBDLLHOOKSTRUCT owned by the system.
         let kb = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
         let sys_alt = (kb.flags & 0x20) != 0; // LLKHF_ALTDOWN
-        if kb.vkCode == VK_SNAPSHOT as u32 && !sys_alt && no_modifiers() && is_down && fire() {
-            return 1;
-        }
-        // Fallback for keyboards/drivers that only send Print Screen key-up with no modifiers.
-        if kb.vkCode == VK_SNAPSHOT as u32 && !sys_alt && no_modifiers() && is_up && fire() {
-            return 1;
+        if kb.vkCode == VK_SNAPSHOT as u32 && !sys_alt && no_modifiers() {
+            if is_down {
+                DOWN_HELD.store(true, Ordering::Release);
+                if fire() {
+                    return 1;
+                }
+            } else if !DOWN_HELD.swap(false, Ordering::AcqRel) && fire() {
+                // Fallback for keyboards/drivers that only send Print Screen key-up.
+                return 1;
+            }
         }
     }
     // SAFETY: forwarding the unmodified hook arguments.
@@ -202,5 +206,9 @@ pub fn spawn_print_screen_hook(on_print: impl Fn() + Send + 'static) -> bool {
             unsafe { UnhookWindowsHookEx(hook) };
         }
     });
-    rx.recv().unwrap_or(false)
+    let ok = rx.recv().unwrap_or(false);
+    if !ok {
+        HOOK_STARTED.store(false, Ordering::Release);
+    }
+    ok
 }

@@ -63,7 +63,11 @@ impl UiApp {
         // latched (or still held from the overlay) does not end the capture before it begins.
         let esc = screenit_platform::input::escape_pressed();
         if !run.started {
-            run.esc_armed = Instant::now() >= run.next_at && !esc;
+            if esc {
+                self.abort_scroll();
+                return;
+            }
+            run.esc_armed = Instant::now() >= run.next_at;
         } else if !run.esc_armed && !esc {
             run.esc_armed = true;
         }
@@ -130,7 +134,14 @@ impl UiApp {
             run.pages = pages;
             run.next_at = Instant::now() + Duration::from_millis(30);
         }
-        self.toast = Some(crate::toast::Notice::scrolling(pages));
+        if let Some(n) = &mut self.toast
+            && n.progress
+        {
+            n.title = screenit_i18n::tf("toast.scrolling", &[("n", &pages.to_string())]);
+            n.until = Instant::now() + Duration::from_secs(3);
+        } else {
+            self.toast = Some(crate::toast::Notice::scrolling(pages));
+        }
     }
 
     fn abort_scroll(&mut self) {

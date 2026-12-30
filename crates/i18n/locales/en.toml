@@ -39,6 +39,7 @@
 "top.export_mp4.tip" = "Save this recording (with its audio) as an MP4 file"
 "top.export_png" = "Export"
 "top.export_frame" = "Export frame"
+"top.export_frame.tip" = "Save the current video frame as PNG"
 "top.export.tip" = "Save as PNG, JPEG, PDF, GIF, BMP, TIFF or WebP (Ctrl+S)"
 "top.save" = "Save"
 "top.save.tip" = "Save as .scit (keeps annotations editable)"

@@ -135,14 +135,23 @@ fn scroll_auto(s: &mut Session, p: &Value) -> CmdResult {
     let notches = a.opt_i32("notches")?.unwrap_or(3).clamp(1, 20);
     let settle = a.opt_u32("settle_ms")?.unwrap_or(150).min(5_000);
     let src = s.screen()?;
+    let orig_cursor = src.cursor().map(|c| c.pos);
     park_cursor(src.as_ref(), r);
     s.services.clock.sleep_ms(settle);
     let mut frames = vec![src.grab(r).map_err(CommandError::failed)?];
+    let mut pixels = u64::from(frames[0].width()) * u64::from(frames[0].height());
     for _ in 1..max_pages {
+        if pixels >= MAX_SCROLL_PIXELS {
+            break;
+        }
         let Some(next) = scroll_once(s, r, notches, settle, frames.last())? else {
             break; // reached the end of the content
         };
+        pixels = pixels.saturating_add(u64::from(next.width()) * u64::from(next.height()));
         frames.push(next);
+    }
+    if let Some(p) = orig_cursor {
+        let _ = src.move_cursor(p);
     }
     let pages = frames.len();
     let img = if a.bool("horizontal", false)? {

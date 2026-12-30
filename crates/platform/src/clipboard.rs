@@ -118,7 +118,11 @@ impl Clipboard for Win32Clipboard {
             }
             let size = GlobalSize(h);
             let p = GlobalLock(h) as *const u8;
-            if p.is_null() || size < std::mem::size_of::<BITMAPINFOHEADER>() {
+            if p.is_null() {
+                return Err("clipboard image unreadable".into());
+            }
+            if size < std::mem::size_of::<BITMAPINFOHEADER>() {
+                GlobalUnlock(h);
                 return Err("clipboard image unreadable".into());
             }
             let data = std::slice::from_raw_parts(p, size);
@@ -155,7 +159,11 @@ impl Clipboard for Win32Clipboard {
             }
             let size = GlobalSize(h);
             let p = GlobalLock(h) as *const u16;
-            if p.is_null() || size < 2 {
+            if p.is_null() {
+                return Err("clipboard text unreadable".into());
+            }
+            if size < 2 {
+                GlobalUnlock(h);
                 return Err("clipboard text unreadable".into());
             }
             let n = (size / 2).min(1_000_000);
@@ -170,17 +178,42 @@ impl Clipboard for Win32Clipboard {
 
 fn decode_dib(hdr: &BITMAPINFOHEADER, data: &[u8]) -> Result<Raster, String> {
     let (w, h_raw, bpp) = (hdr.biWidth, hdr.biHeight, hdr.biBitCount);
-    if w <= 0 || h_raw == 0 || !(bpp == 24 || bpp == 32) || hdr.biCompression != BI_RGB {
+    if (hdr.biSize as usize) < std::mem::size_of::<BITMAPINFOHEADER>()
+        || w <= 0
+        || h_raw == 0
+        || !(bpp == 24 || bpp == 32)
+        || hdr.biCompression != BI_RGB
+    {
         return Err("unsupported clipboard bitmap format".into());
     }
     let (w, h) = (w as usize, h_raw.unsigned_abs() as usize);
     let bottom_up = h_raw > 0;
-    let stride = (w * bpp as usize / 8).div_ceil(4) * 4;
-    let off = hdr.biSize as usize + hdr.biClrUsed as usize * 4;
-    if off.checked_add(stride * h).is_none_or(|e| e > data.len()) {
+    let row_bytes = w
+        .checked_mul(bpp as usize / 8)
+        .ok_or_else(|| "clipboard bitmap too large".to_string())?;
+    let stride = row_bytes
+        .checked_add(3)
+        .map(|n| (n / 4) * 4)
+        .ok_or_else(|| "clipboard bitmap too large".to_string())?;
+    let clr_bytes = (hdr.biClrUsed as usize)
+        .checked_mul(4)
+        .ok_or_else(|| "clipboard bitmap too large".to_string())?;
+    let off = (hdr.biSize as usize)
+        .checked_add(clr_bytes)
+        .ok_or_else(|| "clipboard bitmap too large".to_string())?;
+    let dib_bytes = stride
+        .checked_mul(h)
+        .ok_or_else(|| "clipboard bitmap too large".to_string())?;
+    if off.checked_add(dib_bytes).is_none_or(|e| e > data.len()) {
         return Err("clipboard bitmap is truncated".into());
     }
-    let mut rgba = Vec::with_capacity(w * h * 4);
+    let rgba_bytes = w
+        .checked_mul(h)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| "clipboard bitmap too large".to_string())?;
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(rgba_bytes)
+        .map_err(|_| "clipboard bitmap too large".to_string())?;
     for row in 0..h {
         let src_row = if bottom_up { h - 1 - row } else { row };
         let line = &data[off + src_row * stride..];

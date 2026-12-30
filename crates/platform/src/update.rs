@@ -191,8 +191,12 @@ impl UpdateHost for WinUpdateHost {
         max_bytes: u64,
         progress: &dyn Fn(u64, u64),
     ) -> Result<(), String> {
+        static NEXT_PART: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let r = get(url)?;
-        let part = dest.with_extension("part");
+        let seq = NEXT_PART.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut part = dest.as_os_str().to_owned();
+        part.push(format!(".{}.{seq}.part", std::process::id()));
+        let part = PathBuf::from(part);
         let result = (|| {
             let mut f = std::fs::File::create(&part).map_err(|e| e.to_string())?;
             read_body(
@@ -221,10 +225,26 @@ impl UpdateHost for WinUpdateHost {
             .arg(msi)
             .arg(WAIT_PID_ARG)
             .arg(std::process::id().to_string())
+            .arg("--relaunch-exe")
+            .arg(&exe)
             .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
             .spawn()
             .map(|_| ())
             .map_err(|e| format!("cannot start the updater: {e}"))
+    }
+}
+
+/// Remove stale `screenit-update-*.exe` helper copies left behind by earlier updates.
+pub fn cleanup_helpers() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        let s = name.to_string_lossy();
+        if s.starts_with("screenit-update-") && s.ends_with(".exe") {
+            let _ = std::fs::remove_file(e.path());
+        }
     }
 }
 
@@ -297,11 +317,20 @@ pub fn apply_update(msi: &Path, wait_pid: u32) -> i32 {
     if code == 0 || code == 3010 {
         let _ = std::fs::remove_file(msi);
     }
-    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
-        let exe = Path::new(&dir)
-            .join("Programs")
-            .join("screenIt")
-            .join("screenit.exe");
+    let relaunch = std::env::args()
+        .skip_while(|a| a != "--relaunch-exe")
+        .nth(1)
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .or_else(|| {
+            std::env::var_os("LOCALAPPDATA").map(|dir| {
+                Path::new(&dir)
+                    .join("Programs")
+                    .join("screenIt")
+                    .join("screenit.exe")
+            })
+        });
+    if let Some(exe) = relaunch {
         let _ = Command::new(exe).spawn();
     }
     code

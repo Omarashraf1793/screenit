@@ -8,8 +8,8 @@ version = "0.2.38"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.90"
-repository = "https://github.com/Busbar2297/screenit"
-homepage = "https://github.com/Busbar2297/screenit"
+repository = "https://github.com/Omarashraf1793/screenit"
+homepage = "https://github.com/Omarashraf1793/screenit"
 
 [workspace.dependencies]
 windows = { version = "0.62", features = ["Media_Ocr", "Media_SpeechSynthesis", "Media_Core", "Graphics_Imaging", "Storage_Streams", "Globalization", "Foundation_Collections", "Win32_System_Com", "Win32_System_WinRT", "Win32_Media_MediaFoundation", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_Media_Audio", "Win32_Devices_FunctionDiscovery", "Win32_System_Threading", "Win32_Security", "Win32_Media", "Win32_Graphics_Gdi", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_UI_Accessibility", "Win32_System_Ole", "Win32_Media_Speech"] }

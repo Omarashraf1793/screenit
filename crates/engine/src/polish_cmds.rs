@@ -176,7 +176,7 @@ pub(crate) fn out_path(a: &Args<'_>, src: &Path) -> Result<PathBuf, CommandError
     {
         return Err(CommandError::Params("output must be an .mp4 path".into()));
     }
-    if out == src {
+    if crate::video_cmds::same_path(&out, src) {
         return Err(CommandError::Params(
             "output must be a different file than the recording".into(),
         ));
