@@ -68,11 +68,7 @@ struct SharedState {
 }
 
 pub(crate) enum WorkerMsg {
-    Probe {
-        job_id: u64,
-        duration_ms: u64,
-        has_audio: bool,
-    },
+    Probe { job_id: u64, duration_ms: u64 },
     Frame {
         job_id: u64,
         ms: u64,
@@ -316,13 +312,11 @@ fn handle_probe(req: &ProbeReq, tools: &Tools) -> WorkerMsg {
         return WorkerMsg::Probe {
             job_id: req.job_id,
             duration_ms: info.duration_ms,
-            has_audio: info.has_audio,
         };
     }
     WorkerMsg::Probe {
         job_id: req.job_id,
         duration_ms: 0,
-        has_audio: false,
     }
 }
 
